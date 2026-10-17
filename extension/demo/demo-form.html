@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Demo — Job Application Form</title>
+  <style>
+    body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 24px; background: #f8fafc; color: #1f2937; }
+    h1 { font-size: 22px; }
+    .banner { background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 10px; padding: 12px 16px; font-size: 13.5px; color: #3730a3; margin-bottom: 20px; }
+    .banner b { color: #4338ca; }
+    section { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+    h2 { font-size: 15px; margin: 0 0 14px; color: #374151; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    label { display: block; font-size: 12.5px; font-weight: 600; color: #4b5563; margin-bottom: 4px; }
+    input, textarea, select { width: 100%; border: 1px solid #d1d5db; border-radius: 7px; padding: 8px 10px; font-size: 13.5px; font-family: inherit; }
+    textarea { resize: vertical; }
+    .full { grid-column: 1 / -1; }
+    .radios { display: flex; gap: 18px; align-items: center; }
+    .radios label { display: flex; align-items: center; gap: 6px; font-weight: 400; margin: 0; }
+    .radios input { width: auto; }
+    .btn { background: #4f46e5; color: #fff; border: none; border-radius: 8px; padding: 10px 18px; font-size: 14px; cursor: pointer; margin-right: 8px; }
+    .btn.ghost { background: #fff; color: #4f46e5; border: 1px solid #4f46e5; }
+    .hint { font-size: 12px; color: #9ca3af; margin-top: 4px; }
+    fieldset { border: 1px solid #e5e7eb; border-radius: 10px; margin: 0 0 12px; padding: 12px 14px; }
+    legend { font-size: 12.5px; font-weight: 600; color: #4b5563; padding: 0 6px; }
+  </style>
+</head>
+<body>
+  <h1>🧪 Demo job application</h1>
+  <div class="banner">
+    <b>Testing page for JobHunter.</b> Open this in a tab (no server needed), install the extension,
+    and it should auto-fill everything below from your saved CV. Questions get answers from your
+    local AI — or from what you previously typed into similar forms.
+  </div>
+
+  <section>
+    <h2>Contact details</h2>
+    <div class="grid">
+      <div><label>First name *</label><input type="text" name="first_name"></div>
+      <div><label>Last name *</label><input type="text" name="last_name"></div>
+      <div><label>Email address *</label><input type="email" name="email" autocomplete="email"></div>
+      <div><label>Phone number</label><input type="tel" name="phone" autocomplete="tel"></div>
+      <div><label>Street address</label><input type="text" name="address" autocomplete="address-line1"></div>
+      <div><label>City</label><input type="text" name="city" autocomplete="address-level2"></div>
+      <div><label>State / Province</label><input type="text" name="state" autocomplete="address-level1"></div>
+      <div><label>ZIP / Postal code</label><input type="text" name="zip" autocomplete="postal-code"></div>
+      <div><label>Country</label><input type="text" name="country" autocomplete="country-name"></div>
+      <div><label>LinkedIn profile URL</label><input type="url" name="linkedin"></div>
+      <div><label>GitHub</label><input type="url" name="github"></div>
+      <div><label>Portfolio / personal website</label><input type="url" name="portfolio"></div>
+      <div class="full"><label>Current employer</label><input type="text" name="current_employer"></div>
+      <div class="full"><label>Current job title</label><input type="text" name="current_title"></div>
+      <div><label>Desired salary</label><input type="text" name="salary"></div>
+      <div><label>Earliest start date</label><input type="text" name="start_date" placeholder="e.g. 2026-10-01"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Work eligibility</h2>
+    <fieldset>
+      <legend>Are you legally authorized to work in this country?</legend>
+      <div class="radios">
+        <label><input type="radio" name="work_auth" value="yes"> Yes</label>
+        <label><input type="radio" name="work_auth" value="no"> No</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Will you now or in the future require visa sponsorship?</legend>
+      <div class="radios">
+        <label><input type="radio" name="visa" value="no"> No</label>
+        <label><input type="radio" name="visa" value="yes"> Yes</label>
+      </div>
+    </fieldset>
+    <div class="grid">
+      <div><label>Veteran status</label>
+        <select name="veteran">
+          <option value="">— select —</option>
+          <option>I am not a veteran</option>
+          <option>I am a veteran</option>
+          <option>Choose not to disclose</option>
+        </select>
+      </div>
+      <div><label>Gender</label>
+        <select name="gender">
+          <option value="">— select —</option>
+          <option>Female</option>
+          <option>Male</option>
+          <option>Non-binary</option>
+          <option>Prefer not to say</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Open questions (the fun part)</h2>
+    <div class="grid">
+      <div class="full"><label>Tell us about yourself</label><textarea rows="4" name="about"></textarea></div>
+      <div class="full"><label>Why do you want to work for us?</label><textarea rows="4" name="why"></textarea></div>
+      <div class="full"><label>How many years of professional experience do you have?</label><textarea rows="2" name="years"></textarea></div>
+      <div class="full"><label>Describe a challenge you overcame at work</label><textarea rows="4" name="challenge"></textarea></div>
+      <div class="full"><label>Cover letter</label><textarea rows="5" name="cover"></textarea></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Shadow DOM widget (what ATS sites do)</h2>
+    <div class="banner">
+      These fields live inside a custom element's <b>shadow root</b> — invisible to
+      plain <code>querySelectorAll</code>. JobHunter pierces it, extracts labels from
+      the widget's markup, and fills them like any other field.
+    </div>
+    <div class="grid">
+      <div class="full"><fancy-input label="Email (shadow widget)"></fancy-input></div>
+      <div class="full"><fancy-textarea label="Describe your work experience (shadow widget)"></fancy-textarea></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Iframe (what Workday-style ATS sites do)</h2>
+    <div class="banner">
+      This whole form lives inside an <b>iframe</b> — a separate document the main
+      page can't read if it's cross-origin. JobHunter injects into every frame,
+      detects these fields, and fills them like any other: the ⚡ button on the
+      main page lists them, and <b>Fill matched fields</b> fills them too.
+      (Serve this folder over http — e.g. <code>npx http-server</code> — for
+      the extension to run; it only activates on http/https pages.)
+    </div>
+    <iframe src="demo-iframe.html" style="width:100%;height:230px;border:1px solid #c7d2fe;border-radius:10px;background:#fff"></iframe>
+  </section>
+
+  <section>
+    <h2>Finishing up</h2>
+    <div class="grid">
+      <div class="full"><label>How did you hear about this position?</label>
+        <select name="source">
+          <option value="">— select —</option>
+          <option>LinkedIn</option>
+          <option>Indeed</option>
+          <option>Company website</option>
+          <option>Referral</option>
+        </select>
+      </div>
+      <div class="full"><label>Resume / CV</label><input type="file" name="resume"><div class="hint">File uploads are left for you — browsers can't auto-attach files.</div></div>
+    </div>
+    <p>
+      <button class="btn" onclick="alert('Demo only — nothing is submitted.')">Submit application</button>
+      <button class="btn ghost" onclick="location.reload()">Reset form</button>
+    </p>
+  </section>
+<script>
+  // Minimal ATS-style widget: real fields hidden inside a shadow root.
+  class FancyInput extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = `
+        <style>label{display:block;font-size:12.5px;font-weight:600;color:#4b5563;margin-bottom:4px}
+        input,textarea{width:100%;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13.5px;font-family:inherit;box-sizing:border-box}</style>
+        <label>${this.getAttribute('label') || ''}</label>
+        <input type="text" autocomplete="email">`;
+    }
+  }
+  class FancyTextarea extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = `
+        <style>label{display:block;font-size:12.5px;font-weight:600;color:#4b5563;margin-bottom:4px}
+        input,textarea{width:100%;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13.5px;font-family:inherit;box-sizing:border-box}</style>
+        <label>${this.getAttribute('label') || ''}</label>
+        <textarea rows="3"></textarea>`;
+    }
+  }
+  customElements.define('fancy-input', FancyInput);
+  customElements.define('fancy-textarea', FancyTextarea);
+</script>
+</body>
+</html>

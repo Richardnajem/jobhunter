@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>iCIMS/Taleo-style table form fixture</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 760px; margin: 30px auto; color: #222; }
+    table.formtable { border-collapse: collapse; width: 100%; }
+    table.formtable td { padding: 6px 10px; vertical-align: middle; border: 1px solid #d9d9d9; }
+    td.fieldlabel { background: #f2f2f2; font-weight: bold; width: 220px; }
+    input[type=text], textarea, select { width: 95%; padding: 4px 6px; font-size: 13px; box-sizing: border-box; }
+    .btnbar { margin-top: 20px; }
+    .btnbar input[type=button] { padding: 8px 22px; }
+  </style>
+</head>
+<body>
+  <h1 class="pagetitle">Apply — Career Section</h1>
+  <form id="applyForm" name="applyForm" action="#" method="post">
+    <!-- iCIMS/Taleo render label in one <td>, input in the next -->
+    <table class="formtable" border="0" cellpadding="4">
+      <tr>
+        <td class="fieldlabel">First Name:</td>
+        <td><input type="text" name="firstName" id="icims_firstName" size="30"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Last Name:</td>
+        <td><input type="text" name="lastName" id="icims_lastName" size="30"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Email Address:</td>
+        <td><input type="text" name="email" id="icims_email" size="30"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Primary Phone:</td>
+        <td><input type="text" name="phone" id="icims_phone" size="30"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">City:</td>
+        <td><input type="text" name="city" id="icims_city" size="30"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Country:</td>
+        <td>
+          <select name="country" id="icims_country">
+            <option value="-1">Please Select</option>
+            <option value="AE">United Arab Emirates</option>
+            <option value="SA">Saudi Arabia</option>
+            <option value="US">United States</option>
+            <option value="GB">United Kingdom</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Years of Work Experience:</td>
+        <td>
+          <select name="experience" id="icims_experience">
+            <option value="-1">-- Select --</option>
+            <option>0-2</option>
+            <option>3-5</option>
+            <option>6-10</option>
+            <option>10+</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Are you legally eligible to work in the country of employment?</td>
+        <td>
+          <input type="radio" name="eligible" id="icims_elig_yes" value="Yes"><label for="icims_elig_yes">Yes</label>
+          <input type="radio" name="eligible" id="icims_elig_no" value="No"><label for="icims_elig_no">No</label>
+        </td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Earliest Start Date (mm/dd/yyyy):</td>
+        <td><input type="text" name="startDate" id="icims_startDate" placeholder="mm/dd/yyyy" size="12"></td>
+      </tr>
+      <tr>
+        <td class="fieldlabel">Resume Text / Paste CV:</td>
+        <td><textarea name="resumeText" id="icims_resumeText" rows="6" cols="60"></textarea></td>
+      </tr>
+    </table>
+    <div class="btnbar">
+      <input type="button" value="Submit" id="icims_submit">
+    </div>
+  </form>
+</body>
+</html>

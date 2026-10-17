@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Shadow DOM widget form fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; }
+    #app { border: 1px dashed #bbb; padding: 20px; border-radius: 8px; }
+    code { background: #f4f4f4; padding: 1px 4px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <h2>Design-system widget form (pure Shadow DOM)</h2>
+  <p>All fields below live inside open shadow roots — invisible to plain <code>querySelectorAll</code>.</p>
+  <div id="app"></div>
+
+  <script>
+  (function () {
+    const app = document.getElementById('app');
+
+    function makeCard(hostId, title) {
+      const host = document.createElement('div');
+      host.id = hostId;
+      const root = host.attachShadow({ mode: 'open' });
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'font-family: Segoe UI, sans-serif; margin-bottom: 16px;';
+      const h = document.createElement('div');
+      h.textContent = title;
+      h.style.cssText = 'font-weight: 600; margin-bottom: 8px;';
+      root.appendChild(wrap);
+      wrap.appendChild(h);
+      app.appendChild(host);
+      return root;
+    }
+
+    // Card 1: basics — host carries the aria-labels (Oracle JET style)
+    const r1 = makeCard('jaf-card-basics', 'Contact info');
+    const mk = (id, type, aria, ariaId) => {
+      const input = document.createElement('input');
+      input.type = type;
+      input.id = id;
+      input.setAttribute('aria-label', aria);
+      if (ariaId) {
+        const lbl = document.createElement('span');
+        lbl.id = ariaId;
+        lbl.textContent = aria;
+        lbl.style.cssText = 'display:block;font-size:12px;color:#555;margin-bottom:2px;';
+        r1.appendChild(lbl);
+        input.setAttribute('aria-labelledby', ariaId);
+      }
+      input.style.cssText = 'display:block;width:280px;padding:6px;border:1px solid #ccc;border-radius:4px;margin-bottom:10px;';
+      r1.appendChild(input);
+      return input;
+    };
+    mk('sd_full_name', 'text', 'Full Name', 'sd_full_name_lbl');
+    mk('sd_email', 'email', 'Email Address', 'sd_email_lbl');
+    mk('sd_phone', 'tel', 'Phone Number', 'sd_phone_lbl');
+    mk('sd_city', 'text', 'City', 'sd_city_lbl');
+
+    // Card 2: a yes/no radio group inside a shadow root
+    const r2 = makeCard('jaf-card-question', 'Eligibility');
+    const q = document.createElement('fieldset');
+    q.style.cssText = 'border:1px solid #ddd;padding:10px;border-radius:4px;';
+    const legend = document.createElement('legend');
+    legend.textContent = 'Are you legally authorized to work in the UAE?';
+    legend.style.cssText = 'font-weight:600;font-size:13px;';
+    q.appendChild(legend);
+    for (const val of ['Yes', 'No']) {
+      const lbl = document.createElement('label');
+      lbl.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin-right:14px;font-size:13px;';
+      const rb = document.createElement('input');
+      rb.type = 'radio';
+      rb.name = 'sd_auth';
+      rb.value = val.toLowerCase();
+      lbl.appendChild(rb);
+      lbl.appendChild(document.createTextNode(val));
+      q.appendChild(lbl);
+    }
+    r2.appendChild(q);
+
+    // Card 3: textarea + select inside a nested shadow root
+    const r3 = makeCard('jaf-card-extra', 'Details');
+    const innerHost = document.createElement('div');
+    const inner = innerHost.attachShadow({ mode: 'open' });
+    const ta = document.createElement('textarea');
+    ta.id = 'sd_summary';
+    ta.rows = 4;
+    ta.setAttribute('aria-label', 'Professional Summary');
+    ta.style.cssText = 'display:block;width:300px;padding:6px;border:1px solid #ccc;border-radius:4px;margin-bottom:10px;';
+    inner.appendChild(ta);
+    const sel = document.createElement('select');
+    sel.id = 'sd_country';
+    sel.setAttribute('aria-label', 'Country');
+    sel.style.cssText = 'display:block;width:300px;padding:6px;border:1px solid #ccc;border-radius:4px;';
+    for (const o of ['Select an option', 'United Arab Emirates', 'Saudi Arabia', 'Other']) {
+      const opt = document.createElement('option');
+      opt.textContent = o;
+      if (o === 'Select an option') opt.value = '';
+      sel.appendChild(opt);
+    }
+    inner.appendChild(sel);
+    r3.appendChild(innerHost);
+  })();
+  </script>
+  <form hidden></form>
+</body>
+</html>

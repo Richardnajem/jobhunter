@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sign in — Fixture Careers</title>
+</head>
+<body>
+  <!--
+    Login-wall fixture.
+
+    Proves the credential-vault flow end to end:
+      * the popup can tell this page is a sign-in wall (login-status)
+      * autopilot refuses to drive it and says why (a login wall has no
+        application fields, and the password belongs to the vault)
+      * a vault sign-in fills the username + password, and only presses the
+        sign-in button when the caller asked for that
+  -->
+  <h1>Sign in to continue your application</h1>
+  <form id="login" action="#">
+    <label>Email <input type="email" name="username" id="username" autocomplete="username"></label>
+    <label>Password <input type="password" name="password" id="password" autocomplete="current-password"></label>
+    <button type="button" id="signin">Sign in</button>
+  </form>
+  <p id="error" hidden>Wrong credentials</p>
+  <h2 id="welcome" hidden>Signed in — application form unlocked</h2>
+
+  <script>
+    window.__clicks = [];
+    window.__submits = 0;
+    window.__filled = {};
+
+    document.getElementById('signin').addEventListener('click', function () {
+      window.__clicks.push('Sign in');
+      window.__submits++;
+      // No navigation: a fixture that reloads would hide whether the fill worked.
+      document.getElementById('login').hidden = true;
+      document.getElementById('welcome').hidden = false;
+    });
+
+    // Snapshot what was typed, so the suite can assert on the values.
+    for (const id of ['username', 'password']) {
+      const el = document.getElementById(id);
+      el.addEventListener('input', function () { window.__filled[id] = el.value; });
+      el.addEventListener('change', function () { window.__filled[id] = el.value; });
+    }
+
+    // Remember the value even when it is set programmatically (no input event).
+    setInterval(function () {
+      window.__filled.username = document.getElementById('username').value;
+      window.__filled.password = document.getElementById('password').value;
+    }, 200);
+  </script>
+</body>
+</html>

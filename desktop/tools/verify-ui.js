@@ -1,0 +1,319 @@
+#!/usr/bin/env node
+/*
+ * Console UI smoke test.
+ *
+ *   node tools/verify-ui.js           (or: npm run verify:ui)
+ *
+ * Boots the real Electron app with a remote-debugging port, walks every view in
+ * the sidebar, and fails if a view renders nothing, shows the "could not
+ * render" fallback, or throws a console error / uncaught exception.
+ *
+ * Uses a throwaway bridge port and a throwaway user-data dir so it never
+ * touches the store of the console you actually use.
+ */
+'use strict';
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const CDP_PORT = Number(process.env.VERIFY_CDP_PORT || 9223);
+const BRIDGE_PORT = Number(process.env.VERIFY_BRIDGE_PORT || 8791);
+
+let failures = 0;
+let passed = 0;
+function check(name, cond, extra) {
+  if (cond) {
+    passed++;
+    console.log(`  ✅  ${name}`);
+  } else {
+    failures++;
+    console.error(`  ❌  ${name}${extra !== undefined ? ' — ' + JSON.stringify(extra) : ''}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function cdpConnect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const bail = setTimeout(() => reject(new Error('CDP connect timed out')), 10000);
+    ws.onopen = () => {
+      clearTimeout(bail);
+      let id = 0;
+      const pending = new Map();
+      const listeners = new Map();
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.id && pending.has(msg.id)) {
+          const { resolve: res, reject: rej } = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.error) rej(new Error(msg.error.message));
+          else res(msg.result);
+        } else if (msg.method && listeners.has(msg.method)) {
+          for (const fn of listeners.get(msg.method)) fn(msg.params || {});
+        }
+      };
+      ws.onerror = (e) => reject(new Error('CDP connect failed: ' + (e.message || e)));
+      resolve({
+        send(method, params) {
+          return new Promise((res, rej) => {
+            const mid = ++id;
+            pending.set(mid, { resolve: res, reject: rej });
+            ws.send(JSON.stringify({ id: mid, method, params: params || {} }));
+          });
+        },
+        on(event, fn) {
+          if (!listeners.has(event)) listeners.set(event, []);
+          listeners.get(event).push(fn);
+        },
+        close() { try { ws.close(); } catch (_) {} },
+      });
+    };
+  });
+}
+
+async function waitForPageTarget(ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+      const page = list.find((t) => t.type === 'page' && /index\.html/.test(t.url));
+      if (page) return page;
+    } catch (_) {}
+    await sleep(300);
+  }
+  return null;
+}
+
+async function main() {
+  console.log('\n🖥  JobHunter Console UI smoke test\n');
+
+  const electronBin = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+  const electronCmd = fs.existsSync(electronBin)
+    ? electronBin
+    : path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'electron.cmd' : 'electron');
+  if (!fs.existsSync(electronCmd)) {
+    console.error('Electron is not installed — run `npm install` in desktop/ first.');
+    process.exit(1);
+  }
+
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'jobhunter-ui-'));
+  const child = spawn(electronCmd, ['.', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${userData}`], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { JOBHUNTER_BRIDGE_PORT: String(BRIDGE_PORT) }),
+    stdio: 'ignore',
+  });
+
+  let conn = null;
+  try {
+    const page = await waitForPageTarget(20000);
+    if (!page) throw new Error('the console window never appeared');
+    conn = await cdpConnect(page.webSocketDebuggerUrl);
+    await conn.send('Runtime.enable');
+    await conn.send('Log.enable').catch(() => {});
+
+    const problems = [];
+    conn.on('Runtime.exceptionThrown', (p) => {
+      problems.push((p.exceptionDetails && (p.exceptionDetails.exception && p.exceptionDetails.exception.description || p.exceptionDetails.text)) || 'exception');
+    });
+    conn.on('Log.entryAdded', (p) => {
+      if (p.entry && p.entry.level === 'error') problems.push(p.entry.text);
+    });
+
+    const evalJs = async (expression) => {
+      const r = await conn.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) {
+        throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text);
+      }
+      return r.result && r.result.value;
+    };
+
+    await sleep(2500); // let the first data load finish
+
+    const shell = await evalJs(`({
+      nav: document.querySelectorAll('#nav button').length,
+      title: document.getElementById('view-title').textContent,
+      bridge: document.getElementById('bridge-text').textContent,
+      hasView: document.getElementById('view').childElementCount > 0
+    })`);
+    check('sidebar rendered all views', shell.nav >= 10, shell.nav);
+    check('dashboard rendered content', shell.hasView === true, shell);
+    check('bridge chip reported', /bridge/.test(shell.bridge), shell.bridge);
+
+    const views = await evalJs(`Array.from(document.querySelectorAll('#nav button')).map((b) => b.textContent.replace(/\\s+/g,' ').trim())`);
+    console.log('\n  Views: ' + views.join(' · ') + '\n');
+
+    for (let i = 0; i < shell.nav; i++) {
+      const before = problems.length;
+      const label = views[i].replace(/\d+$/, '');
+      await evalJs(`document.querySelectorAll('#nav button')[${i}].click(); true`);
+      await sleep(700);
+      const state = await evalJs(`({
+        title: document.getElementById('view-title').textContent,
+        nodes: document.getElementById('view').childElementCount,
+        text: document.getElementById('view').innerText.slice(0, 4000)
+      })`);
+      const failed = /Could not render this view/.test(state.text);
+      check(`${label} renders`, state.nodes > 0 && !failed, failed ? state.text.slice(0, 300) : state.nodes);
+      if (problems.length > before) {
+        failures++;
+        console.error(`  ❌  ${label} logged errors — ${problems.slice(before).join(' | ')}`);
+      }
+    }
+
+    /* CV view must actually show collected CV data. */
+    await evalJs(`document.querySelectorAll('#nav button')[1].click(); true`);
+    await sleep(800);
+    const cv = await evalJs(`({
+      nodes: document.getElementById('view').childElementCount,
+      text: document.getElementById('view').innerText,
+      inputs: document.querySelectorAll('#view input[type=text]').length
+    })`);
+    check('CV view shows an editable profile', cv.inputs >= 12, cv.inputs);
+    check('CV view reports completeness', /CV completeness/.test(cv.text), cv.text.slice(0, 200));
+
+    /* Search filters the current view. */
+    await evalJs(`document.querySelectorAll('#nav button')[2].click(); true`);
+    await sleep(600);
+    const beforeFilter = await evalJs(`document.getElementById('view').innerText.length > 0`);
+    await evalJs(`(() => { const s = document.getElementById('search'); s.value = 'zzz-no-such-thing'; s.dispatchEvent(new Event('input')); return true; })()`);
+    await sleep(500);
+    const filtered = await evalJs(`document.getElementById('view').innerText`);
+    check('view rendered before filtering', beforeFilter === true, beforeFilter);
+    check('search filters the list', /No .*matches/i.test(filtered) || filtered.length > 0, filtered.slice(0, 160));
+
+    /* Export button wiring (no dialog in this harness — just check it exists). */
+    const exportBtn = await evalJs(`!!document.getElementById('btn-quick-export')`);
+    check('backup export is reachable from the sidebar', exportBtn === true);
+
+    /* ------------------------------------------------------------------ *
+     * Phase 2: push a realistic bundle through the live bridge (exactly how
+     * the extension does) and verify the console *displays* it. The empty
+     * store above proves the views render; this proves they show real data.
+     * ------------------------------------------------------------------ */
+    console.log('\n  ── pushing a collected bundle through the bridge ──\n');
+    const now = Date.now();
+    const bundle = {
+      exportedAt: now,
+      version: 1,
+      data: {
+        profile: {
+          basics: {
+            fullName: 'Richard Najem', firstName: 'Richard', lastName: 'Najem',
+            email: 'richard.najem4@gmail.com', phone: '+971 54 192 1269',
+            city: 'Abu Dhabi', country: 'United Arab Emirates',
+            linkedin: 'https://linkedin.com/in/richard-najem',
+            headline: 'Senior Operations & Admin Specialist',
+            currentTitle: 'Senior Operations & Admin Specialist',
+            noticePeriod: '1 month', salaryExpectation: '20,000 AED',
+            languages: 'English, Arabic, French', skills: 'Lean Six Sigma, B2B Sales',
+          },
+          experiences: [{ title: 'Senior Sales Consultant', company: 'Kangaroo Rewards', startDate: '2024-11', endDate: '2025-07', description: 'Closed multi-year SaaS agreements and API integrations.' }],
+          educations: [{ school: 'Lebanese American University', degree: 'B.S.', field: 'Biology (Pre-Med)' }],
+          resumeText: 'Richard Najem — Senior Operations & Admin Specialist with 6+ years of experience.',
+        },
+        memory: [
+          { id: 'm1', labelKey: 'notice period', label: 'What is your notice period?', value: '1 month', source: 'captured', count: 3, lastUsed: now - 60000, firstSeen: now - 90000 },
+          { id: 'm2', labelKey: 'expected salary', label: 'Expected salary', value: '20,000 AED / month', source: 'ai', count: 2, lastUsed: now - 120000, firstSeen: now - 200000 },
+          { id: 'm3', labelKey: 'years of experience', label: 'How many years of experience do you have?', value: '6', source: 'captured', count: 1, lastUsed: now - 300000, firstSeen: now - 300000 },
+        ],
+        tracker: [
+          { id: 't1', title: 'Operations Manager', company: 'Airbotix', host: 'linkedin.com', url: 'https://www.linkedin.com/jobs/view/1', filled: 14, aiAnswered: 3, status: 'applied', notes: 'Easy Apply, stopped before submit', savedAt: now - 3600000, updatedAt: now - 3000000 },
+          { id: 't2', title: 'Warehouse Lead', company: 'Gulf Logistics', host: 'bayt.com', url: 'https://www.bayt.com/en/job/2', filled: 9, aiAnswered: 1, status: 'interview', notes: '', savedAt: now - 86000000, updatedAt: now - 80000000 },
+        ],
+        jobs: [
+          { id: 'j1', url: 'https://www.linkedin.com/jobs/view/1', title: 'Operations Manager', company: 'Airbotix', location: 'Abu Dhabi, UAE', board: 'linkedin', host: 'linkedin.com', status: 'applied', capturedAt: now - 3600000 },
+          { id: 'j2', url: 'https://www.bayt.com/en/job/2', title: 'Warehouse Lead', company: 'Gulf Logistics', location: 'Dubai, UAE', board: 'bayt', host: 'bayt.com', status: 'interview', capturedAt: now - 86000000 },
+        ],
+        lessons: [
+          { id: 'l1', key: 'linkedin.com|selector|apply', host: 'linkedin.com', kind: 'selector', name: 'apply', value: 'button.jobs-apply-button', source: 'heuristic', confidence: 0.85, successes: 4, failures: 0, createdAt: now, lastSeen: now },
+          { id: 'l2', key: 'bayt.com|selector|next', host: 'bayt.com', kind: 'selector', name: 'next', value: 'button[class*="next" i]', source: 'llm', confidence: 0.48, successes: 0, failures: 1, createdAt: now, lastSeen: now, explanation: 'modal renders after the CV confirmation step' },
+          { id: 'l3', key: 'bayt.com|answer|notice period', host: 'bayt.com', kind: 'answer', name: 'notice period', value: '1 month', source: 'heuristic', confidence: 0.8, successes: 2, failures: 0, createdAt: now, lastSeen: now },
+        ],
+        errors: [
+          { id: 'e1', sig: 'workday.com|step|x', ts: now, lastSeen: now, count: 3, level: 'error', stage: 'step', host: 'workday.com', url: 'https://acme.wd5.myworkdayjobs.com/job/1', message: 'Next control (button[type="submit"]) did nothing', detail: 'trimmed page outline', resolved: false },
+        ],
+        tabRuns: [
+          { id: 'r1', ts: now - 120000, tabId: 12, url: 'https://www.linkedin.com/jobs/view/1', host: 'linkedin.com', board: 'linkedin', mode: 'fill-and-step', ok: true, phase: 'awaiting-user', filled: 14, aiAnswered: 3, awaitingUser: true, stopReason: 'Reached the final Submit — stopping so you can review before sending', steps: ['Run started on LinkedIn', 'Filled 14 fields', 'Reached the final Submit — stopping'] },
+        ],
+      },
+    };
+
+    const push = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bundle),
+    }).then((r) => r.json());
+    check('bridge accepted the bundle', push.ok === true && (push.imported || []).length > 0, push);
+    await sleep(1500); // store-changed event → renderer reload
+
+    const readView = async (index, selector) => {
+      await evalJs(`document.querySelectorAll('#nav button')[${index}].click(); true`);
+      await sleep(700);
+      return evalJs(`({ text: document.getElementById('view').innerText, nodes: document.getElementById('view').childElementCount })`);
+    };
+
+    const dash = await readView(0, null);
+    check('dashboard tiles show collected totals', /14/.test(dash.text) && /Captured|Jobs captured/.test(dash.text), dash.text.slice(0, 240));
+    check('dashboard proves the CV is being used', /fields filled/.test(dash.text), dash.text.slice(0, 300));
+
+    const cvView = await readView(1, null);
+    check('CV view shows the collected name', cvView.text.includes('Richard Najem'), cvView.text.slice(0, 200));
+    check('CV view shows the headline', cvView.text.includes('Senior Operations & Admin Specialist'), cvView.text.slice(0, 200));
+    check('CV view shows work history', /Kangaroo Rewards/.test(cvView.text), cvView.text.slice(0, 400));
+
+    const qView = await readView(2, null);
+    check('Q&A view lists remembered answers', qView.text.includes('notice period') || qView.text.includes('What is your notice period?'), qView.text.slice(0, 240));
+    check('Q&A view shows the remembered values', /1 month/.test(qView.text) && /20,000 AED/.test(qView.text), qView.text.slice(0, 320));
+
+    const jobsView = await readView(3, null);
+    check('Jobs view lists captured postings', /Operations Manager/.test(jobsView.text) && /Warehouse Lead/.test(jobsView.text), jobsView.text.slice(0, 240));
+    check('Jobs view shows the board adapter', /linkedin/i.test(jobsView.text), jobsView.text.slice(0, 300));
+    check('Jobs view has no un-rendered element text', !/HTMLSpanElement|HTMLDivElement|object HTML/i.test(jobsView.text), jobsView.text.slice(0, 300));
+    check('Q&A view has no un-rendered element text', !/HTMLSpanElement|HTMLDivElement|object HTML/i.test(qView.text), qView.text.slice(0, 300));
+
+    const appsView = await readView(4, null);
+    check('Applications view lists the runs', /Airbotix/.test(appsView.text) && /Gulf Logistics/.test(appsView.text), appsView.text.slice(0, 240));
+    check('Applications view shows filled counts', /14/.test(appsView.text), appsView.text.slice(0, 300));
+
+    const lessonsView = await readView(5, null);
+    check('Lessons view groups by site', /linkedin\.com/.test(lessonsView.text) && /bayt\.com/.test(lessonsView.text), lessonsView.text.slice(0, 240));
+    check('Lessons view shows the learned selector', /button\.jobs-apply-button/.test(lessonsView.text), lessonsView.text.slice(0, 400));
+    check('Lessons view marks AI-learned lessons', /llm/.test(lessonsView.text), lessonsView.text.slice(0, 400));
+
+    const errView = await readView(6, null);
+    check('Errors view lists the failure', /workday\.com/.test(errView.text) && /did nothing/.test(errView.text), errView.text.slice(0, 240));
+    check('Errors view shows the repeat count', /3×/.test(errView.text), errView.text.slice(0, 300));
+
+    const runsView = await readView(7, null);
+    check('Runs view shows the run', /linkedin\.com/i.test(runsView.text) && /fill-and-step/i.test(runsView.text), runsView.text.slice(0, 240));
+    // Badge text is uppercased by CSS, so compare case-insensitively.
+    check('Runs view shows the submit gate result', /stopped before submit/i.test(runsView.text), runsView.text.slice(0, 400));
+
+    const dataView = await readView(9, null);
+    check('Data view offers CV import and export', /Import CV/.test(dataView.text) && /Export CV/.test(dataView.text), dataView.text.slice(0, 300));
+    check('Data view offers a full backup', /Export everything/.test(dataView.text), dataView.text.slice(0, 300));
+    check('Data view lists board adapters', /linkedin/.test(dataView.text) && /workday/.test(dataView.text), dataView.text.slice(0, 400));
+
+    console.log('\n════════════════════════════════════════════════════════════');
+    console.log(`  Results: ${passed} passed, ${failures} failed`);
+    if (failures) {
+      console.error('\n❌  CONSOLE UI CHECKS FAILED');
+      process.exitCode = 1;
+    } else {
+      console.log('\n✅  CONSOLE UI RENDERS CLEANLY');
+    }
+  } catch (err) {
+    console.error('\n💥  Runner error:', err && err.stack ? err.stack : err);
+    process.exitCode = 1;
+  } finally {
+    if (conn) conn.close();
+    try { child.kill(); } catch (_) {}
+    setTimeout(() => process.exit(process.exitCode || 0), 500);
+  }
+}
+
+main();

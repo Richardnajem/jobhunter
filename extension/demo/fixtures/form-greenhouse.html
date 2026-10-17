@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Greenhouse-style screening questions fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 720px; margin: 40px auto; color: #333; }
+    h2 { color: #8b7355; border-bottom: 2px solid #8b7355; padding-bottom: 8px; }
+    .question { margin-bottom: 24px; }
+    .question-label { font-weight: 600; font-size: 15px; margin-bottom: 8px; color: #333; }
+    .question-label .req { color: #c0392b; }
+    .radio-group { display: flex; gap: 12px; }
+    .radio-group label {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 20px; border: 1px solid #d1d5db; border-radius: 6px;
+      cursor: pointer; font-size: 14px; transition: border-color .15s;
+    }
+    .radio-group label:hover { border-color: #8b7355; }
+    .radio-group input[type="radio"] { width: auto; }
+    .text-field { margin-bottom: 24px; }
+    .text-field label { font-weight: 600; display: block; margin-bottom: 4px; }
+    .text-field .req { color: #c0392b; }
+    .text-field input, .text-field textarea {
+      width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; box-sizing: border-box;
+    }
+    .submit-btn {
+      display: block; width: 100%; padding: 14px; background: #8b7355; color: #fff;
+      border: none; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; margin-top: 24px;
+    }
+    .footer { text-align: center; margin-top: 32px; font-size: 13px; color: #8b7355; }
+    .footer a { color: #8b7355; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <h2>Screening Questions — Greenhouse Style</h2>
+
+  <form id="screeningForm" data-site="greenhouse">
+    <div class="question" data-question="kpi">
+      <div class="question-label"><span class="req">*</span> Target- and KPI-driven mindset.</div>
+      <div class="radio-group">
+        <label><input type="radio" name="kpi_mindset" value="yes"> YES</label>
+        <label><input type="radio" name="kpi_mindset" value="no"> NO</label>
+      </div>
+    </div>
+
+    <div class="question" data-question="org">
+      <div class="question-label"><span class="req">*</span> Strong organizational and problem-solving skills.</div>
+      <div class="radio-group">
+        <label><input type="radio" name="org_skills" value="yes"> YES</label>
+        <label><input type="radio" name="org_skills" value="no"> NO</label>
+      </div>
+    </div>
+
+    <div class="question" data-question="location">
+      <div class="question-label"><span class="req">*</span> Must be currently based in Abu Dhabi or Dubai.</div>
+      <div class="radio-group">
+        <label><input type="radio" name="based_uae" value="yes"> YES</label>
+        <label><input type="radio" name="based_uae" value="no"> NO</label>
+      </div>
+    </div>
+
+    <div class="question" data-question="uae_exp">
+      <div class="question-label"><span class="req">*</span> UAE market experience is highly preferred.</div>
+      <div class="radio-group">
+        <label><input type="radio" name="uae_experience" value="yes"> YES</label>
+        <label><input type="radio" name="uae_experience" value="no"> NO</label>
+      </div>
+    </div>
+
+    <div class="text-field">
+      <label for="notice_period"><span class="req">*</span> What is your notice period</label>
+      <input type="text" id="notice_period" name="notice_period" placeholder="e.g. 30 days">
+    </div>
+
+    <div class="text-field">
+      <label for="expected_salary"><span class="req">*</span> What is your Expected Salary?</label>
+      <input type="text" id="expected_salary" name="expected_salary" placeholder="e.g. 15,000 AED">
+    </div>
+
+    <div class="text-field">
+      <label for="current_salary"><span class="req">*</span> What is your current salary?</label>
+      <input type="text" id="current_salary" name="current_salary" placeholder="e.g. 12,000 AED">
+    </div>
+
+    <button type="submit" class="submit-btn">Submit application</button>
+
+    <div class="footer">
+      <a href="#">View website</a> &nbsp; <a href="#">View all jobs</a> &nbsp; <a href="#">Help ↗</a>
+    </div>
+  </form>
+</body>
+</html>

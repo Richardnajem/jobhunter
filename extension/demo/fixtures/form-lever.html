@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lever-style application fixture</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; max-width: 640px; margin: 40px auto; color: #333; }
+    .field { margin-bottom: 18px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    input, textarea, select { width: 100%; padding: 8px 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 14px; }
+    .application-question { margin-bottom: 18px; }
+    .application-label { font-weight: 600; margin-bottom: 6px; }
+    .application-label .bf-neutral { color: #999; }
+    .yes-no { display: flex; gap: 10px; margin-top: 6px; }
+    .yes-no label { font-weight: 400; display: inline-flex; gap: 6px; align-items: center; }
+  </style>
+</head>
+<body>
+  <h2 data-qa="posting-title">Operations Manager</h2>
+  <div data-qa="posting-company">Acme Corp — Dubai, UAE</div>
+
+  <form id="application-form" data-hello="lever">
+    <!-- Lever uses .application-* wrappers and data-qa attributes -->
+    <div class="application-field text field">
+      <label for="lever-name">Full Name</label>
+      <input type="text" id="lever-name" name="name" autocomplete="name" data-qa="name-field">
+    </div>
+
+    <div class="application-field text field">
+      <label for="lever-email">Email</label>
+      <input type="email" id="lever-email" name="email" autocomplete="email" data-qa="email-field">
+    </div>
+
+    <div class="application-field text field">
+      <label for="lever-phone">Phone</label>
+      <input type="tel" id="lever-phone" name="phone" autocomplete="tel" data-qa="phone-field">
+    </div>
+
+    <div class="application-field text field">
+      <label for="lever-residence">Current Residence / City</label>
+      <input type="text" id="lever-residence" name="residence" data-qa="residence-field">
+    </div>
+
+    <div class="application-field select field">
+      <label for="lever-country">Country of residence</label>
+      <select id="lever-country" name="country" data-qa="country-select">
+        <option value="">Select an option</option>
+        <option>United Arab Emirates</option>
+        <option>Saudi Arabia</option>
+        <option>Qatar</option>
+        <option>Other</option>
+      </select>
+    </div>
+
+    <div class="application-field text field">
+      <label for="lever-website">Website / Portfolio</label>
+      <input type="text" id="lever-website" name="urls" data-qa="urls-field">
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Are you legally authorized to work in the UAE?</div>
+      <div class="yes-no" data-qa="work-authorization">
+        <label><input type="radio" name="authorization" value="yes"> Yes</label>
+        <label><input type="radio" name="authorization" value="no"> No</label>
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Will you now or in the future require visa sponsorship?</div>
+      <div class="yes-no" data-qa="sponsorship">
+        <label><input type="radio" name="sponsorship" value="yes"> Yes</label>
+        <label><input type="radio" name="sponsorship" value="no"> No</label>
+      </div>
+    </div>
+
+    <div class="application-field textarea field">
+      <label for="lever-why">What makes you a great fit for this role?</label>
+      <textarea id="lever-why" name="why" rows="4" data-qa="why-field"></textarea>
+    </div>
+
+    <div class="application-field field">
+      <label for="lever-salary">Expected salary (AED/month)</label>
+      <input type="text" id="lever-salary" name="salary" data-qa="salary-field">
+    </div>
+
+    <div class="application-field text field">
+      <label for="lever-linkedin">LinkedIn Profile</label>
+      <input type="text" id="lever-linkedin" name="linkedin" data-qa="linkedin-field">
+    </div>
+
+    <button type="button" id="lever-submit" data-qa="btn-submit">Submit Application</button>
+  </form>
+</body>
+</html>

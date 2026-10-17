@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Operations Manager — Airbotix Careers</title>
+</head>
+<body>
+  <!--
+    Autopilot E2E fixture: a listing with an "Easy Apply" control that reveals a
+    two-step form ending in a real Submit.
+
+    Lives under .../apply/ so pathOf() contains "/apply", which makes
+    JobBoards.isApplicationUrl() true for 127.0.0.1 — that is what lets the
+    all-tabs scanner treat this page as an application page.
+
+    window.__clicks records every button label that was clicked and
+    window.__submits counts Submit presses, so the test can prove the gate held.
+  -->
+  <h1>Operations Manager</h1>
+  <p>Airbotix · Abu Dhabi, UAE</p>
+
+  <button id="apply" type="button">Easy Apply</button>
+  <div id="app"></div>
+
+  <script>
+    window.__clicks = [];
+    window.__submits = 0;
+    // Every click event is recorded raw — no de-duplication. If the autopilot
+    // ever fires two events for one action, the sequence and the submit count
+    // both show it, which is exactly what we want to catch.
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('button, a, input[type="submit"]') : null;
+      if (!t) return;
+      var label = (t.textContent || t.value || '').trim();
+      window.__clicks.push(label);
+      if (/submit/i.test(label)) window.__submits++;
+    }, true);
+
+    function field(id, label, type) {
+      return '<label for="' + id + '">' + label + '</label>' +
+        '<input id="' + id + '" name="' + id + '" type="' + (type || 'text') + '">';
+    }
+
+    // Snapshots capture what the autopilot actually typed into each step
+    // before the DOM is replaced, so the test can prove the fields were filled
+    // and not merely clicked past.
+    window.__snapshots = [];
+    function snapshot() {
+      var vals = {};
+      var inputs = document.querySelectorAll('#app input');
+      for (var i = 0; i < inputs.length; i++) vals[inputs[i].id] = inputs[i].value;
+      if (Object.keys(vals).length) window.__snapshots.push(vals);
+    }
+
+    function renderStep(n) {
+      var app = document.getElementById('app');
+      snapshot();
+      if (n === 1) {
+        app.innerHTML =
+          '<form id="step1">' +
+          field('first_name', 'First name') +
+          field('last_name', 'Last name') +
+          field('email', 'Email address', 'email') +
+          field('phone', 'Phone number', 'tel') +
+          '</form>' +
+          '<button id="next1" type="button">Next</button>';
+        document.getElementById('next1').addEventListener('click', function () { renderStep(2); });
+        return;
+      }
+      if (n === 2) {
+        app.innerHTML =
+          '<form id="step2">' +
+          field('current_city', 'Current city') +
+          field('linkedin_url', 'LinkedIn profile URL', 'url') +
+          field('notice', 'Notice period') +
+          '</form>' +
+          '<button id="next2" type="button">Next</button>';
+        document.getElementById('next2').addEventListener('click', function () { renderStep(3); });
+        return;
+      }
+      // Final review step: the only forward control is the real Submit.
+      app.innerHTML =
+        '<h2>Review your application</h2>' +
+        '<p>Everything looks good.</p>' +
+        '<button id="final_submit" type="button">Submit application</button>';
+      document.getElementById('final_submit').addEventListener('click', function () {
+        // Replace the review screen so the orchestrator sees the click did
+        // something (and so a re-run cannot submit twice).
+        snapshot();
+        document.getElementById('app').innerHTML = '<h2 id="done">Application submitted</h2>';
+      });
+    }
+
+    document.getElementById('apply').addEventListener('click', function () { renderStep(1); });
+  </script>
+</body>
+</html>

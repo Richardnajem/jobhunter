@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobHunter AI-path test page</title>
+  <style>
+    body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 20px; background: #f8fafc; color: #1f2937; }
+    h2 { font-size: 15px; color: #374151; }
+    label { display: block; font-size: 12.5px; font-weight: 600; color: #4b5563; margin-bottom: 4px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db; border-radius: 7px; padding: 8px 10px; font-size: 13.5px; font-family: inherit; }
+    .chk { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+    .chk input { width: auto; }
+    .radio-row { display: flex; gap: 16px; align-items: center; font-size: 13px; }
+    .radio-row label { display: flex; gap: 6px; align-items: center; font-weight: 500; }
+    fieldset { border: 1px solid #e5e7eb; border-radius: 8px; margin: 0 0 14px; }
+    legend { font-size: 12.5px; font-weight: 600; color: #4b5563; padding: 0 6px; }
+  </style>
+</head>
+<body>
+  <h2>🧪 AI answering fixture</h2>
+  <p>Driven by <code>tools/e2e-ai-test.js</code>. Covers every answer shape the AI pipeline must produce.</p>
+
+  <section>
+    <h2>Open questions</h2>
+    <label>Tell us about yourself</label><textarea name="about" rows="2"></textarea>
+    <label>Why do you want to work for us?</label><textarea name="why" rows="2"></textarea>
+  </section>
+
+  <section>
+    <h2>Checkbox questions</h2>
+    <label class="chk"><input type="checkbox" name="terms" id="chk_terms"> I agree with the terms and conditions</label>
+    <fieldset>
+      <legend>Which days can you work?</legend>
+      <label class="chk"><input type="checkbox" name="days" value="mon"> Monday</label>
+      <label class="chk"><input type="checkbox" name="days" value="tue"> Tuesday</label>
+      <label class="chk"><input type="checkbox" name="days" value="wed"> Wednesday</label>
+    </fieldset>
+  </section>
+
+  <section>
+    <h2>Radio group (Yes/No)</h2>
+    <fieldset>
+      <legend>Are you authorized to work in the United Arab Emirates?</legend>
+      <div class="radio-row">
+        <label><input type="radio" name="workauth" value="yes"> Yes</label>
+        <label><input type="radio" name="workauth" value="no"> No</label>
+      </div>
+    </fieldset>
+  </section>
+
+  <section>
+    <h2>Dropdown</h2>
+    <label>How did you hear about this job?</label>
+    <select name="source">
+      <option value="">Please Select</option>
+      <option>LinkedIn</option>
+      <option>Company Website</option>
+      <option>Indeed</option>
+      <option>Employee Referral</option>
+      <option>Other</option>
+    </select>
+  </section>
+
+  <section>
+    <h2>Number question</h2>
+    <label>How many years of experience do you have?</label>
+    <input type="number" name="years" min="0" max="60">
+  </section>
+</body>
+</html>

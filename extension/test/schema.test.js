@@ -1,0 +1,141 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+require('../lib/schema.js');
+const S = globalThis.SchemaLib;
+
+function classify(label, autocomplete, memory) {
+  return S.classifyLabel(label, autocomplete || '', memory || []);
+}
+
+test('normalizeText lowercases and strips punctuation', () => {
+  assert.equal(S.normalizeText('  First Name * '), 'first name');
+  assert.equal(S.normalizeText('E-mail (optional)'), 'e mail optional');
+});
+
+test('profile fields: name variants', () => {
+  assert.equal(classify('First Name').profileKey, 'firstName');
+  assert.equal(classify('Preferred First Name *').profileKey, 'firstName');
+  assert.equal(classify('Preferred Name').profileKey, 'firstName');
+  assert.equal(classify('Last Name').profileKey, 'lastName');
+  assert.equal(classify('Full Name').profileKey, 'fullName');
+  assert.equal(classify('Legal Name').profileKey, 'fullName');
+  assert.equal(classify('Your name').profileKey, 'fullName');
+});
+
+test('profile fields: contact details', () => {
+  assert.equal(classify('Email address').profileKey, 'email');
+  assert.equal(classify('E-mail').profileKey, 'email');
+  assert.equal(classify('Phone number').profileKey, 'phone');
+  assert.equal(classify('Mobile').profileKey, 'phone');
+  assert.equal(classify('City').profileKey, 'city');
+  assert.equal(classify('Current Location *').profileKey, 'location');
+  assert.equal(classify('Where are you based?').profileKey, 'location');
+  assert.equal(classify('ZIP / Postal Code').profileKey, 'zip');
+  assert.equal(classify('Country').profileKey, 'country');
+});
+
+test('profile fields: professional links', () => {
+  assert.equal(classify('LinkedIn profile URL').profileKey, 'linkedin');
+  assert.equal(classify('GitHub').profileKey, 'github');
+  assert.equal(classify('Portfolio website').profileKey, 'portfolio');
+});
+
+test('profile fields: job-specific', () => {
+  assert.equal(classify('Current employer').profileKey, 'currentEmployer');
+  assert.equal(classify('What is your desired salary?').profileKey, 'salaryExpectation');
+  assert.equal(classify('Cover letter').profileKey, 'coverLetter');
+});
+
+test('autocomplete attribute is a strong signal', () => {
+  assert.equal(classify('', 'given-name').profileKey, 'firstName');
+  assert.equal(classify('', 'email').profileKey, 'email');
+  assert.equal(classify('', 'address-level1').profileKey, 'state');
+});
+
+test('questions are detected as questions, not profile fields', () => {
+  assert.equal(classify('Why do you want to work here?').kind, 'question');
+  assert.equal(classify('Tell us about yourself').kind, 'question');
+  assert.equal(classify('How many years of experience do you have?').kind, 'question');
+  assert.equal(classify('Describe a challenge you overcame').kind, 'question');
+});
+
+test('authorization question with strong phrase stays a profile field', () => {
+  // "authorized to work" is a strong phrase match → fill from CV
+  assert.equal(classify('Are you authorized to work in the US?').profileKey, 'citizenship');
+  assert.equal(classify('Are you legally authorized to work in the country of employment for this position?').profileKey, 'citizenship');
+  assert.equal(classify('Will you require visa sponsorship now or in the future?').profileKey, 'visaSponsorship');
+  assert.equal(classify('How did you learn about this job opening?').profileKey, 'howHeard');
+  assert.equal(classify('How did you hear about us?').profileKey, 'howHeard');
+});
+
+test('memory matching reuses previously answered questions', () => {
+  const memory = [
+    { id: 'm1', labelKey: 'how many years of experience do you have', label: 'How many years of experience do you have?', value: '5 years' },
+  ];
+  const res = classify('Years of experience?', '', memory);
+  assert.equal(res.kind, 'memory');
+  assert.equal(res.memoryId, 'm1');
+});
+
+test('memory does not override a strong profile match', () => {
+  const memory = [
+    { id: 'm1', labelKey: 'email', label: 'Email', value: 'someone@else.com' },
+  ];
+  const res = classify('Email address', '', memory);
+  assert.equal(res.kind, 'profile');
+  assert.equal(res.profileKey, 'email');
+});
+
+test('sensitive labels are flagged', () => {
+  assert.equal(S.isSensitiveLabel('Social Security Number'), true);
+  assert.equal(S.isSensitiveLabel('Password'), true);
+  assert.equal(S.isSensitiveLabel('Credit card number'), true);
+  assert.equal(S.isSensitiveLabel('First name'), false);
+});
+
+test('resume and consent are special kinds', () => {
+  assert.equal(classify('Upload your resume').kind, 'resume');
+  assert.equal(classify('I agree to the terms and conditions').kind, 'consent');
+});
+
+test('unknown labels stay unknown', () => {
+  assert.equal(classify('Qwerty asdfgh').kind, 'unknown');
+});
+
+test('fuzzy fallback maps near-miss labels to a profile field', () => {
+  // "Given" shares no keyword token, but is similar to the "given name"
+  // candidate → still maps to firstName so it gets filled from the CV.
+  assert.equal(classify('Given').profileKey, 'firstName');
+  assert.equal(classify('Contact number').profileKey, 'phone');
+});
+
+test('bestMemoryFor finds similar questions', () => {
+  const memory = [
+    { id: 'm2', labelKey: 'what are your salary expectations', value: 'Open to discussion' },
+  ];
+  const hit = S.bestMemoryFor('Salary expectations?', memory);
+  assert.ok(hit);
+  assert.equal(hit.value, 'Open to discussion');
+});
+
+test('bestMemoryFor does NOT match random keywords from a different question', () => {
+  const memory = [
+    { id: 'm1', labelKey: 'what is your current salary', value: '14,000 AED' },
+    { id: 'm2', labelKey: 'describe your notice period', value: 'One month' },
+  ];
+  // Shares filler words ("what is your") but is a different question.
+  assert.equal(S.bestMemoryFor('What is your current location?', memory), null);
+  // Shares only generic prompt verbs, no decisive token.
+  assert.equal(S.bestMemoryFor('Describe your ideal team and work style', memory), null);
+  // The right memory still wins on the decisive token.
+  const hit = S.bestMemoryFor('What is your salary expectation for this role?', memory);
+  assert.ok(hit);
+  assert.equal(hit.value, '14,000 AED');
+  // Containment of a real 2+-word phrase still matches.
+  const hit2 = S.bestMemoryFor('Please describe your notice period in detail', memory);
+  assert.ok(hit2);
+  assert.equal(hit2.value, 'One month');
+});

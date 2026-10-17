@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Deel / DOOHR–style job form fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; color: #333; background: #f5f5f0; }
+    h2 { color: #8b7355; border-bottom: 2px solid #8b7355; padding-bottom: 8px; }
+    .form-group { margin-bottom: 18px; }
+    label { font-weight: 600; display: block; margin-bottom: 4px; color: #333; }
+    input[type="text"], input[type="url"], input[type="email"], input[type="tel"],
+    input[type="date"], input[type="number"], textarea, select {
+      width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 6px;
+      font-size: 14px; box-sizing: border-box;
+    }
+    .file-upload { border: 2px dashed #d1d5db; border-radius: 8px; padding: 20px; text-align: center; background: #fafafa; }
+    .file-upload input[type="file"] { display: none; }
+    .file-upload label { cursor: pointer; color: #8b7355; font-weight: 600; }
+    .recaptcha { border: 1px solid #d3d3d3; border-radius: 4px; padding: 12px 16px; background: #f9f9f9; display: inline-flex; align-items: center; gap: 12px; }
+    .recaptcha input[type="checkbox"] { width: auto; }
+    .linkedin-input { position: relative; }
+    .linkedin-input .prefix { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-weight: 700; color: #0077b5; }
+    .linkedin-input input { padding-left: 32px; }
+  </style>
+</head>
+<body>
+  <h2>Job Application — Deel / DOOHR Style</h2>
+
+  <form id="deelForm" data-site="deel">
+    <div class="form-group">
+      <label for="resume_file">Resume / CV *</label>
+      <div class="file-upload">
+        <input type="file" id="resume_file" name="resume" accept=".pdf,.doc,.docx">
+        <label for="resume_file">📎 Choose File — No file selected</label>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="date_available">Date Available</label>
+      <input type="date" id="date_available" name="date_available" placeholder="dd/mm/yyyy">
+    </div>
+
+    <div class="form-group">
+      <label for="website">Website, Blog or Portfolio</label>
+      <input type="url" id="website" name="website" placeholder="https://">
+    </div>
+
+    <div class="form-group">
+      <label for="linkedin">LinkedIn URL</label>
+      <div class="linkedin-input">
+        <span class="prefix">in</span>
+        <input type="url" id="linkedin" name="linkedin" placeholder="https://linkedin.com/in/...">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <div class="recaptcha">
+        <input type="checkbox" id="not_robot" name="not_robot" data-qa="recaptcha">
+        <label for="not_robot" style="margin:0;font-weight:normal">I'm not a robot</label>
+      </div>
+    </div>
+  </form>
+</body>
+</html>

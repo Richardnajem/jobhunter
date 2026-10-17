@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobHunter E2E test page</title>
+  <style>
+    body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 860px; margin: 0 auto; padding: 20px; background: #f8fafc; color: #1f2937; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 15px; margin: 22px 0 10px; color: #374151; }
+    .banner { background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 10px; padding: 10px 14px; font-size: 13px; color: #3730a3; margin-bottom: 14px; }
+    section { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; }
+    label { display: block; font-size: 12.5px; font-weight: 600; color: #4b5563; margin-bottom: 4px; }
+    input, textarea { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db; border-radius: 7px; padding: 8px 10px; font-size: 13.5px; font-family: inherit; }
+    .chk { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+    .chk input { width: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    td { padding: 6px 4px; }
+    td.lbl { font-size: 12.5px; font-weight: 600; color: #4b5563; width: 40%; }
+    iframe { width: 100%; height: 230px; border: 1px solid #c7d2fe; border-radius: 10px; background: #fff; }
+  </style>
+</head>
+<body>
+  <h1>🧪 JobHunter E2E page</h1>
+  <div class="banner">Driven by <code>tools/e2e-test.js</code>. Same-origin iframe (127.0.0.1) + cross-origin iframe (localhost) + structure-labeled fields.</div>
+
+  <section>
+    <h2>Classic labeled form</h2>
+    <label>First name</label><input name="first_name">
+    <label>Email address</label><input name="email" autocomplete="email">
+    <label>Desired salary</label><input name="salary">
+    <label>Tell us about yourself</label><textarea name="about" rows="2"></textarea>
+    <label>Why do you want to work for us?</label><textarea name="why" rows="2"></textarea>
+  </section>
+
+  <section>
+    <h2>Checkboxes &amp; date fields</h2>
+    <label class="chk"><input type="checkbox" name="terms" id="chk_terms"> I agree with the terms and conditions</label>
+    <fieldset>
+      <legend>Which days can you work?</legend>
+      <label class="chk"><input type="checkbox" name="days" value="mon"> Monday</label>
+      <label class="chk"><input type="checkbox" name="days" value="tue"> Tuesday</label>
+      <label class="chk"><input type="checkbox" name="days" value="wed"> Wednesday</label>
+    </fieldset>
+    <label>Available from (mm/dd/yyyy)</label><input name="avail" placeholder="mm/dd/yyyy">
+    <label>Start date</label><input type="date" name="start_date">
+  </section>
+
+  <section>
+    <h2>Structure-labeled fields (no &lt;label&gt; tags)</h2>
+    <table>
+      <tr><td class="lbl">Phone (table cell)</td><td><input name="t_phone"></td></tr>
+      <tr><td class="lbl">GitHub (table cell)</td><td><input name="t_github"></td></tr>
+    </table>
+    <span>LinkedIn URL (bare span)</span><input name="s_linkedin">
+    <div class="form-group"><h3>Portfolio / personal website</h3><input name="h_portfolio"></div>
+  </section>
+
+  <section>
+    <h2>Same-origin iframe (127.0.0.1)</h2>
+    <iframe data-name="same" src="demo-iframe.html"></iframe>
+  </section>
+
+  <section>
+    <h2>Cross-origin iframe (different port = different origin)</h2>
+    <iframe data-name="cross" src="http://127.0.0.1:8735/demo/demo-iframe.html"></iframe>
+  </section>
+</body>
+</html>

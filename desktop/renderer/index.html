@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobHunter Console</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo">⚡</span>
+        <div>
+          <h1>JobHunter</h1>
+          <p>Local application hub</p>
+        </div>
+      </div>
+
+      <div class="nav-group-label">Workspace</div>
+      <nav id="nav"></nav>
+
+      <div class="side-foot">
+        <div id="bridge-chip" class="chip"><span class="dot off"></span><span id="bridge-text">bridge: checking…</span></div>
+        <div id="mode-chip" class="chip"><span class="dot"></span><span id="mode-text">autopilot: —</span></div>
+        <button id="btn-screen-fill" class="ghost-btn" type="button">🖥 Screen Fill (OCR)</button>
+        <button id="btn-quick-export" class="ghost-btn" type="button">⤓ Export backup</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title">Dashboard</h2>
+          <p id="view-sub" class="sub"></p>
+        </div>
+        <div class="grow"></div>
+        <div class="search">
+          <span class="ico">⌕</span>
+          <input id="search" type="search" placeholder="Filter this view…" autocomplete="off">
+        </div>
+        <span id="status" class="chip"></span>
+      </header>
+      <section id="view" class="view"></section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "jobhunter",
+  "version": "2.0.0",
+  "private": true,
+  "description": "JobHunter — one project that autofills and auto-applies to any job board: an Opera GX/Chrome/Edge extension that reads every open tab and drives multi-step applications, plus an Electron console that keeps the same jobs, applications, answers, lessons and errors in one local file.",
+  "codeMap": "CODE_MAP.md",
+  "scripts": {
+    "install:all": "npm --prefix extension install && npm --prefix desktop install",
+    "map": "node tools/code-map.js",
+    "map:check": "node tools/code-map.js --check",
+    "test": "npm --prefix extension test && npm --prefix desktop test",
+    "check": "npm --prefix extension run check",
+    "build": "npm --prefix extension run build",
+    "package": "npm --prefix extension run package",
+    "e2e": "npm --prefix extension run e2e",
+    "e2e:gx": "npm --prefix extension run e2e:gx",
+    "verify:ui": "npm --prefix desktop run verify:ui",
+    "gx": "npm --prefix extension run gx",
+    "gx:dev": "npm --prefix extension run gx:dev",
+    "dev": "npm --prefix extension run dev",
+    "desktop": "npm --prefix desktop start",
+    "verify": "npm run map:check && npm run check && npm test && npm run build",
+    "verify:all": "npm run verify && npm run e2e && npm run verify:ui"
+  },
+  "license": "MIT"
+}

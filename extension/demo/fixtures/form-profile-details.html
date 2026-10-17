@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Profile & Details form fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 720px; margin: 40px auto; color: #333; background: #f9f8f4; }
+    h3 { font-size: 22px; font-weight: 600; color: #333; margin: 32px 0 16px; border-bottom: 1px solid #d1d5db; padding-bottom: 8px; }
+    .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .section-header h3 { margin: 0; border: none; padding: 0; }
+    .clear-btn { color: #8b7355; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 4px; }
+    .form-group { margin-bottom: 18px; }
+    .form-group label { font-weight: 600; display: block; margin-bottom: 4px; font-size: 14px; }
+    .form-group label .optional { color: #999; font-weight: 400; font-size: 12px; }
+    .form-group label .req { color: #c0392b; }
+    .add-row { display: flex; justify-content: space-between; align-items: center; }
+    .add-row .add-btn {
+      padding: 6px 16px; border: 1px solid #8b7355; border-radius: 6px;
+      background: transparent; color: #8b7355; font-size: 13px; cursor: pointer;
+    }
+    .add-row .add-btn:hover { background: #8b7355; color: #fff; }
+    textarea, input[type="text"], input[type="email"], input[type="url"], select {
+      width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 6px;
+      font-size: 14px; box-sizing: border-box; font-family: inherit;
+    }
+    textarea { min-height: 100px; resize: vertical; }
+    .file-drop {
+      border: 2px dashed #d1d5db; border-radius: 8px; padding: 32px; text-align: center;
+      background: #fff; cursor: pointer;
+    }
+    .file-drop input[type="file"] { display: none; }
+    .file-drop .icon { font-size: 28px; color: #8b7355; margin-bottom: 8px; }
+    .file-drop .text { color: #8b7355; font-size: 14px; font-weight: 500; }
+    .file-drop .text a { text-decoration: underline; color: #8b7355; }
+    .file-drop .subtext { color: #999; font-size: 13px; }
+    .custom-question { margin-bottom: 20px; }
+    .custom-question label { font-weight: 600; font-size: 14px; margin-bottom: 4px; display: block; }
+    .custom-question label .req { color: #c0392b; }
+  </style>
+</head>
+<body>
+  <h3>Profile</h3>
+
+  <form id="profileForm" data-site="profile-details">
+    <div class="form-group">
+      <div class="add-row">
+        <label>Education <span class="optional">(Optional)</span></label>
+        <button type="button" class="add-btn" id="addEducation">+ Add</button>
+      </div>
+      <div id="educationFields" style="display:none; margin-top: 12px;">
+        <input type="text" id="edu_school" name="edu_school" placeholder="School name" style="margin-bottom:8px">
+        <input type="text" id="edu_degree" name="edu_degree" placeholder="Degree" style="margin-bottom:8px">
+        <input type="text" id="edu_field" name="edu_field" placeholder="Field of study" style="margin-bottom:8px">
+        <input type="text" id="edu_dates" name="edu_dates" placeholder="Start – End (e.g. 2020 – 2024)">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <div class="add-row">
+        <label>Experience <span class="optional">(Optional)</span></label>
+        <button type="button" class="add-btn" id="addExperience">+ Add</button>
+      </div>
+      <div id="experienceFields" style="display:none; margin-top: 12px;">
+        <input type="text" id="exp_company" name="exp_company" placeholder="Company" style="margin-bottom:8px">
+        <input type="text" id="exp_title" name="exp_title" placeholder="Job title" style="margin-bottom:8px">
+        <input type="text" id="exp_dates" name="exp_dates" placeholder="Start – End" style="margin-bottom:8px">
+        <textarea id="exp_description" name="exp_description" placeholder="Description of responsibilities..." style="min-height:60px"></textarea>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label>Summary <span class="optional">(Optional)</span></label>
+      <textarea id="summary" name="summary" placeholder="Brief professional summary..."></textarea>
+    </div>
+
+    <div class="form-group">
+      <label><span class="req">*</span> Resume <span title="Accepted formats: PDF, DOCX" style="cursor:help">❓</span></label>
+      <div class="file-drop">
+        <input type="file" id="resume_upload" name="resume" accept=".pdf,.doc,.docx">
+        <div class="icon">⬆</div>
+        <div class="text"><a onclick="document.getElementById('resume_upload').click()">Choose file</a> or drag and drop here</div>
+      </div>
+    </div>
+
+    <h3>Details</h3>
+
+    <div class="form-group">
+      <label>Cover letter <span class="optional">(Optional)</span></label>
+      <textarea id="cover_letter" name="cover_letter" placeholder="Write a cover letter..."></textarea>
+    </div>
+
+    <div class="custom-question">
+      <label><span class="req">*</span> 3+ years of experience in Account Management, Client Servicing, Events, Advertising, or Sales?</label>
+      <div style="display:flex;gap:12px;margin-top:6px">
+        <label style="display:inline-flex;align-items:center;gap:6px;padding:8px 20px;border:1px solid #d1d5db;border-radius:6px;cursor:pointer">
+          <input type="radio" name="experience_3yr" value="yes"> YES
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;padding:8px 20px;border:1px solid #d1d5db;border-radius:6px;cursor:pointer">
+          <input type="radio" name="experience_3yr" value="no"> NO
+        </label>
+      </div>
+    </div>
+
+    <div class="custom-question">
+      <label><span class="req">*</span> How many years of relevant experience do you have?</label>
+      <input type="number" id="years_experience" name="years_experience" min="0" max="50" placeholder="e.g. 6">
+    </div>
+
+    <div class="custom-question">
+      <label><span class="req">*</span> Current location / city</label>
+      <input type="text" id="current_city" name="current_city" placeholder="e.g. Abu Dhabi">
+    </div>
+  </form>
+
+  <script>
+    document.getElementById('addEducation').addEventListener('click', function() {
+      document.getElementById('educationFields').style.display = 'block';
+    });
+    document.getElementById('addExperience').addEventListener('click', function() {
+      document.getElementById('experienceFields').style.display = 'block';
+    });
+  </script>
+</body>
+</html>

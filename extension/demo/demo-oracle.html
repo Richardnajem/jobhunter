@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Oracle HCM-style fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; color: #333; }
+    h2 { color: #c74634; }
+    .oj-form { display: grid; gap: 18px; }
+    label.oj-label { font-size: 13px; font-weight: 600; color: #4b5563; display: block; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <h2>Apply — Oracle HCM style (JET web components)</h2>
+  <p>You don't need to have an account</p>
+
+  <div class="oj-form">
+    <!-- Oracle JET text input: inner input lives in an open shadow root -->
+    <div>
+      <label class="oj-label" id="email-label">Email Address *</label>
+      <oj-input-text id="emailField" aria-labelledby="email-label"></oj-input-text>
+    </div>
+
+    <!-- Masked readOnly date input (Oracle renders these readOnly with a mask) -->
+    <div>
+      <label class="oj-label" id="start-label">Earliest Start Date (mm/dd/yy)</label>
+      <oj-input-date-text id="startDate" aria-labelledby="start-label"></oj-input-date-text>
+    </div>
+
+    <!-- JET combobox: trigger element with role=combobox + hidden select -->
+    <div>
+      <label class="oj-label" id="country-label">Country *</label>
+      <oj-combobox id="countryField" aria-labelledby="country-label"></oj-combobox>
+    </div>
+
+    <!-- T&C checkbox (single, label = question) -->
+    <div>
+      <oj-checkbox id="termsBox"></oj-checkbox>
+    </div>
+  </div>
+
+<script>
+/* Minimal Oracle JET stand-ins: custom elements with OPEN shadow roots
+ * containing the real <input>/<select>. They mirror the important behaviors:
+ *  - inner native controls the extension must find via shadow piercing
+ *  - value syncing driven by input/change events (framework-style binding)
+ *  - the date input is readOnly (Oracle mask) and expects mm/dd/yy text
+ */
+class OjInputText extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input class="oj-inputtext-input" part="input" style="width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px">';
+    const input = root.querySelector('input');
+    input.addEventListener('input', () => { this._value = input.value; });
+    input.addEventListener('change', () => { this._value = input.value; });
+    this._input = input;
+    const id = this.getAttribute('aria-labelledby');
+    if (id && document.getElementById(id)) input.setAttribute('aria-labelledby', id);
+  }
+  get value() { return this._input ? this._input.value : (this._value || ''); }
+  set value(v) { if (this._input) this._input.value = v; this._value = v; }
+}
+customElements.define('oj-input-text', OjInputText);
+
+class OjInputDateText extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    // Oracle masked date: readOnly input + calendar trigger button
+    root.innerHTML =
+      '<div style="display:flex;gap:6px">' +
+      '<input class="oj-inputdatetime-input oj-inputdatetime-date-only" readonly placeholder="mm/dd/yy" style="flex:1;padding:8px;border:1px solid #d1d5db;border-radius:6px;background:#f9fafb">' +
+      '<button type="button" class="oj-inputdatetime-calendar-trigger" aria-label="Select a date">📅</button></div>';
+    const input = root.querySelector('input');
+    input.addEventListener('input', () => { this._value = input.value; });
+    input.addEventListener('change', () => { this._value = input.value; });
+    this._input = input;
+    const id = this.getAttribute('aria-labelledby');
+    if (id && document.getElementById(id)) input.setAttribute('aria-labelledby', id);
+  }
+  get value() { return this._input ? this._input.value : (this._value || ''); }
+  set value(v) { if (this._input) this._input.value = v; this._value = v; }
+}
+customElements.define('oj-input-date-text', OjInputDateText);
+
+class OjCombobox extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML =
+      '<input role="combobox" aria-haspopup="listbox" aria-expanded="false" readonly class="oj-combobox-input" style="width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px">' +
+      '<ul role="listbox" hidden><li role="option">United Arab Emirates</li><li role="option">United States</li><li role="option">United Kingdom</li><li role="option">Canada</li></ul>';
+    this._input = root.querySelector('input');
+    this._list = root.querySelector('ul');
+    this._input.addEventListener('click', () => {
+      this._list.hidden = !this._list.hidden;
+      this._input.setAttribute('aria-expanded', String(!this._list.hidden));
+    });
+    this._list.addEventListener('click', (e) => {
+      const opt = e.target.closest('[role="option"]');
+      if (opt) {
+        this._input.value = opt.textContent;
+        this._value = opt.textContent;
+        this._input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        this._list.hidden = true;
+      }
+    });
+    const id = this.getAttribute('aria-labelledby');
+    if (id && document.getElementById(id)) this._input.setAttribute('aria-labelledby', id);
+  }
+  get value() { return this._input ? this._input.value : (this._value || ''); }
+  set value(v) { if (this._input) this._input.value = v; this._value = v; }
+}
+customElements.define('oj-combobox', OjCombobox);
+
+class OjCheckbox extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    const labelFor = this.id ? this.id + '-label' : '';
+    root.innerHTML =
+      '<label for="cb" style="display:flex;align-items:center;gap:8px;font-size:13px">' +
+      '<input type="checkbox" id="cb" style="width:auto"> <span>I agree with the <a href="#">terms and conditions</a> *</span></label>';
+    const cb = root.querySelector('input');
+    cb.addEventListener('change', () => { this._value = cb.checked ? 'yes' : 'no'; });
+    this._cb = cb;
+    // The label text is in the LIGHT DOM for host pages? No — Oracle renders it
+    // in the shadow root like above; keep a light-DOM mirror for getLabelFor
+    // fallbacks to see, exactly like real JET which uses a light-DOM label slot.
+    const light = document.createElement('span');
+    light.textContent = 'I agree with the terms and conditions *';
+    light.style.display = 'none';
+    light.setAttribute('data-jaf-label-mirror', '');
+    this.appendChild(light);
+  }
+  get checked() { return this._cb ? this._cb.checked : false; }
+  set checked(v) { if (this._cb) this._cb.checked = !!v; }
+}
+customElements.define('oj-checkbox', OjCheckbox);
+</script>
+</body>
+</html>

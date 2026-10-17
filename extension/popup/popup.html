@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="logo">⚡</span>
+    <div>
+      <h1>JobHunter</h1>
+      <p id="page-status">Scanning this page…</p>
+    </div>
+  </header>
+
+  <nav class="views">
+    <button class="view-btn active" data-view="page" type="button">This page</button>
+    <button class="view-btn" data-view="tabs" type="button">Tabs &amp; Autopilot <span id="tab-count" class="pill"></span></button>
+  </nav>
+
+  <section id="view-page" class="view-panel active">
+    <div class="stats" id="stats" hidden>
+      <div class="stat"><b id="c-cv">0</b><span>from CV</span></div>
+      <div class="stat"><b id="c-mem">0</b><span>remembered</span></div>
+      <div class="stat"><b id="c-q">0</b><span>questions</span></div>
+      <div class="stat"><b id="c-unk">0</b><span>unknown</span></div>
+    </div>
+
+    <button id="btn-fill" class="primary" hidden>Autofill this page</button>
+    <button id="btn-learn" hidden>📥 Learn my answers</button>
+    <button id="btn-ai" hidden>✨ Answer questions with AI</button>
+    <button id="btn-vision" hidden>📸 Vision AI Assist</button>
+    <button id="btn-autopilot" hidden>🚀 Autopilot this application</button>
+
+    <section class="toggles">
+      <label class="master-toggle"><input type="checkbox" id="t-enabled"> JobHunter is on</label>
+      <div id="sub-toggles">
+        <label><input type="checkbox" id="t-onload"> Auto-fill when form is found</label>
+        <label><input type="checkbox" id="t-autoai"> Auto-answer questions with AI</label>
+        <label><input type="checkbox" id="t-learn"> Memorize my answers</label>
+      </div>
+    </section>
+
+    <section id="login-box" class="login-box" hidden>
+      <p id="login-status" class="login-status"></p>
+
+      <div id="login-locked" hidden>
+        <label class="cell">
+          <span>Vault passphrase</span>
+          <input type="password" id="vault-pass" placeholder="unlock your saved logins" autocomplete="off">
+        </label>
+        <button id="btn-vault-unlock" type="button">🔓 Unlock saved logins</button>
+      </div>
+
+      <div id="login-ready" hidden>
+        <button id="btn-login" class="primary" type="button">🔐 Log in</button>
+        <label class="check-line"><input type="checkbox" id="login-submit"> Click the sign-in button too</label>
+        <button id="btn-vault-lock" type="button">Lock saved logins</button>
+      </div>
+
+      <div id="login-save" hidden>
+        <label class="cell"><span>Username / email</span><input type="text" id="cred-user" autocomplete="off"></label>
+        <label class="cell"><span>Password</span><input type="password" id="cred-pass" autocomplete="new-password"></label>
+        <button id="btn-cred-save" type="button">💾 Save this site's login</button>
+      </div>
+    </section>
+
+    <p id="ai-status" class="ai-status" hidden></p>
+    <p id="disabled-status" class="disabled-status" hidden></p>
+    <button id="btn-block-site" hidden>🚫 Don’t run on this site</button>
+    <button id="btn-reload-tab" hidden style="margin: 8px 0; background: #374151; color: #fff;">↻ Refresh tab to connect</button>
+  </section>
+
+  <section id="view-tabs" class="view-panel">
+    <label class="cell">
+      <span>Autopilot mode</span>
+      <select id="ap-mode">
+        <option value="fill-only">Fill only — never click</option>
+        <option value="fill-and-step" selected>Fill &amp; step through — stop before Submit</option>
+        <option value="full">Fully autonomous — clicks Submit too</option>
+      </select>
+    </label>
+    <p id="ap-hint" class="sub"></p>
+
+    <div class="btn-row">
+      <button id="btn-scan-tabs" class="primary" type="button">🔎 Read all tabs</button>
+      <button id="btn-run-all" type="button">🚀 Run on job tabs</button>
+      <button id="btn-stop-all" type="button">■ Stop</button>
+    </div>
+
+    <p id="tabs-status" class="status-line"></p>
+    <p id="tabs-why" class="why-line" hidden></p>
+    <div id="run-results" class="run-results" hidden></div>
+    <div id="tabs-list" class="tabs-list" hidden></div>
+  </section>
+
+  <footer>
+    <a id="link-options" href="#">Open settings</a>
+  </footer>
+
+  <script src="../lib/api.js"></script>
+  <script src="../lib/schema.js"></script>
+  <script src="../lib/storage.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

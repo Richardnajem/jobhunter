@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Warehouse Lead — Airbotix Careers</title>
+</head>
+<body>
+  <!--
+    Autopilot E2E fixture for the learning path: everything looks normal, but
+    the Next button is inert (it does nothing at all). The orchestrator must
+    notice the click changed nothing, file a structured error for stage 'step',
+    and record a lesson — even with no LLM reachable.
+  -->
+  <h1>Warehouse Lead</h1>
+  <button id="apply" type="button">Easy Apply</button>
+  <div id="app"></div>
+
+  <script>
+    window.__clicks = [];
+    window.__submits = 0;
+    // Raw event log — a duplicated event must be visible to the test.
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('button, a, input[type="submit"]') : null;
+      if (!t) return;
+      window.__clicks.push((t.textContent || t.value || '').trim());
+    }, true);
+
+    function renderStep() {
+      document.getElementById('app').innerHTML =
+        '<form id="step1">' +
+        '<label for="first_name">First name</label><input id="first_name" name="first_name">' +
+        '<label for="email">Email address</label><input id="email" name="email" type="email">' +
+        '<label for="phone">Phone number</label><input id="phone" name="phone" type="tel">' +
+        '</form>' +
+        '<button id="inert_next" type="button">Next</button>';
+      // Deliberately no click handler: the page never reacts.
+    }
+
+    document.getElementById('apply').addEventListener('click', renderStep);
+  </script>
+</body>
+</html>

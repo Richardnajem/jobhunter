@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobHunter — Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header>
+    <span class="logo">⚡</span>
+    <div>
+      <h1>JobHunter</h1>
+      <p>Everything stays on your computer — no accounts, no cloud.</p>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="cv">My CV</button>
+    <button class="tab" data-tab="resume">Resume</button>
+    <button class="tab" data-tab="memory">Q&amp;A Memory <span id="mem-count" class="pill"></span></button>
+    <button class="tab" data-tab="tracker">Tracker <span id="trk-count" class="pill"></span></button>
+    <button class="tab" data-tab="ai">AI Settings</button>
+    <button class="tab" data-tab="models">🤖 Models</button>
+    <button class="tab" data-tab="autopilot">🚀 Autopilot</button>
+    <button class="tab" data-tab="learning">🧠 Learning</button>
+    <button class="tab" data-tab="autofill">Autofill</button>
+    <button class="tab" data-tab="logs">🔍 Logs</button>
+    <button class="tab" data-tab="errors">🐞 Errors <span id="err-count" class="pill"></span></button>
+    <button class="tab" data-tab="data">Data</button>
+  </nav>
+
+  <main>
+    <!-- ======================= CV TAB ======================= -->
+    <section id="tab-cv" class="tab-panel active">
+      <p class="hint">
+        Fill this once with your CV info. JobHunter will match form fields against it —
+        and the local AI uses it to write answers.
+      </p>
+      <div class="cv-actions-bar">
+        <button id="cv-ai-extract" class="primary-btn ai-btn">✨ Extract details with AI (from Resume tab)</button>
+        <button id="cv-load-richard" class="mini-btn">📋 Load Richard Najem's CV</button>
+      </div>
+      <div id="basics-form" class="grid"></div>
+      <div class="status-line"><span id="cv-status"></span></div>
+
+      <h2>Work experience</h2>
+      <div id="experiences"></div>
+      <button id="add-exp" class="add-btn">+ Add position</button>
+
+      <h2>Education</h2>
+      <div id="educations"></div>
+      <button id="add-edu" class="add-btn">+ Add education</button>
+    </section>
+
+    <!-- ======================= RESUME TAB ======================= -->
+    <section id="tab-resume" class="tab-panel">
+      <p class="hint">
+        Upload your resume file or paste the text below. JobHunter uses it to (1) fill
+        <b>"paste your resume"</b> boxes automatically and (2) give the AI your full CV context
+        so answers match your real experience. Supported: <code>.txt</code>, <code>.md</code>,
+        <code>.pdf</code> (PDF requires internet for PDF.js — or just paste the text).
+      </p>
+      <div class="form-row">
+        <button id="resume-file-btn" class="primary-btn">Upload resume file…</button>
+        <input id="resume-file" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" hidden>
+        <span id="resume-meta" class="status"></span>
+      </div>
+      <div class="form-row">
+        <label for="resume-text">Resume text (used by autofill + AI)</label>
+        <textarea id="resume-text" rows="14" placeholder="Paste your resume text here…"></textarea>
+      </div>
+      <div class="form-row">
+        <button id="resume-save" class="primary-btn">Save resume</button>
+        <button id="resume-ai-extract" class="primary-btn ai-btn">✨ Extract info with AI into "My CV"</button>
+        <button id="resume-clear" class="danger-btn">Remove resume</button>
+        <span id="resume-status" class="status"></span>
+      </div>
+      <p class="hint sub-hint">
+        Tip: the AI only reads the first ~6,000 characters, so put the important
+        stuff (contact, skills, recent roles) at the top.
+      </p>
+    </section>
+
+    <!-- ======================= TRACKER TAB ======================= -->
+    <section id="tab-tracker" class="tab-panel">
+      <p class="hint">
+        Every application you fill is logged here automatically (nothing leaves your
+        computer). Update the status as you move through interviews.
+      </p>
+      <div class="memory-tools">
+        <input id="trk-search" type="search" placeholder="Search applications…">
+        <button id="trk-export" class="mini-btn">Export CSV</button>
+        <button id="trk-clear" class="danger-btn">Clear all</button>
+      </div>
+      <table class="memory-table tracker-table">
+        <thead><tr><th>Position</th><th>Company</th><th>Applied</th><th>Filled</th><th>Status</th><th></th></tr></thead>
+        <tbody id="trk-rows"></tbody>
+      </table>
+      <p id="trk-empty" class="empty-note" hidden>No applications yet — fill a job form and it will appear here.</p>
+    </section>
+
+    <!-- ======================= MEMORY TAB ======================= -->
+    <section id="tab-memory" class="tab-panel">
+      <p class="hint">
+        Every answer you type into a form (while the app is on) is memorized here and
+        auto-reused next time the same question appears. Edit or delete anything.
+      </p>
+      <div class="memory-tools">
+        <input id="mem-search" type="search" placeholder="Search remembered questions…">
+        <select id="mem-source" class="src-filter">
+          <option value="">All sources</option>
+          <option value="captured">Typed by me</option>
+          <option value="ai">Written by AI</option>
+        </select>
+        <button id="mem-export" class="mini-btn">Export CSV</button>
+        <button id="mem-clear" class="danger-btn">Forget all</button>
+      </div>
+      <table class="memory-table">
+        <thead><tr><th>Question / field</th><th>Your answer</th><th>Source</th><th>Used</th><th></th></tr></thead>
+        <tbody id="mem-rows"></tbody>
+      </table>
+      <p id="mem-empty" class="empty-note" hidden>Nothing remembered yet. Answers you type in job forms will show up here.</p>
+    </section>
+
+    <!-- ======================= AI TAB ======================= -->
+    <section id="tab-ai" class="tab-panel">
+      <p class="hint">
+        Connect an AI to answer open questions using your CV. Choose a <b>local AI</b>
+        (LM Studio or Ollama — free, fully private) or use <b>OpenRouter</b> for cloud
+        models (GPT-4o, Claude, Llama, etc.) with a free API key.
+      </p>
+      <div class="form-row">
+        <label for="llm-provider">AI provider</label>
+        <select id="llm-provider">
+          <option value="openrouter">☁️ OpenRouter (cloud — GPT-4o, Claude, Llama&hellip;)</option>
+          <option value="openai">🖥️ LM Studio / other OpenAI-compatible local server</option>
+          <option value="ollama">🦙 Ollama (local)</option>
+        </select>
+      </div>
+
+      <!-- OpenRouter-specific helper -->
+      <div id="openrouter-hint" class="or-hint" hidden>
+        <strong>OpenRouter</strong> lets you use 200+ cloud AI models with one API key.
+        Free tier includes credits for many models.
+        <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">Get a free API key →</a>
+        <br><span class="or-models">Popular free/cheap models: <code>openai/gpt-4o-mini</code>,
+        <code>google/gemini-flash-1.5</code>, <code>meta-llama/llama-3.1-8b-instruct:free</code></span>
+      </div>
+
+      <div class="form-row">
+        <label for="llm-endpoint">Endpoint</label>
+        <input id="llm-endpoint" type="text" spellcheck="false" placeholder="http://127.0.0.1:1234/v1">
+      </div>
+      <div class="form-row">
+        <label for="llm-model">Model</label>
+        <input id="llm-model" type="text" spellcheck="false" placeholder="local-model">
+        <span class="sub" id="model-sub"></span>
+      </div>
+      <div class="form-row" id="apikey-row" hidden>
+        <label for="llm-apikey">API key</label>
+        <input id="llm-apikey" type="password" placeholder="only if your server requires one">
+        <span class="sub" id="apikey-sub"></span>
+      </div>
+      <div class="form-row">
+        <label for="llm-temp">Creativity <span id="temp-val">0.4</span></label>
+        <input id="llm-temp" type="range" min="0" max="1" step="0.05">
+      </div>
+      <div class="form-row">
+        <label for="llm-max">Max answer length (tokens)</label>
+        <input id="llm-max" type="number" min="100" max="2000" step="50">
+      </div>
+      <div class="form-row check">
+        <label><input id="llm-enabled" type="checkbox"> Use AI for answers</label>
+      </div>
+      <div class="form-row check">
+        <label><input id="autoai" type="checkbox"> Automatically answer open questions on autofill</label>
+      </div>
+      <div class="form-row">
+        <button id="llm-test" class="primary-btn">Test connection</button>
+        <span id="llm-status" class="status"></span>
+      </div>
+      <div id="llm-models" class="model-list" hidden>
+        <div class="model-list-header">
+          <h3>Models found (<span id="model-count">0</span>) — click to select:</h3>
+          <input id="model-search" type="search" placeholder="Search models (e.g. gpt-4o, claude, free, gemini)…" class="model-search-input">
+          <div class="model-filter-chips" id="model-filter-chips">
+            <button type="button" class="filter-chip active" data-filter="all">All</button>
+            <button type="button" class="filter-chip" data-filter="free">Free (:free)</button>
+            <button type="button" class="filter-chip" data-filter="openai">OpenAI</button>
+            <button type="button" class="filter-chip" data-filter="anthropic">Anthropic</button>
+            <button type="button" class="filter-chip" data-filter="google">Google</button>
+            <button type="button" class="filter-chip" data-filter="meta">Meta / Llama</button>
+          </div>
+        </div>
+        <div id="model-items" class="model-items-container"></div>
+      </div>
+      <div class="status-line"><span id="ai-status"></span></div>
+    </section>
+
+    <!-- ======================= AUTOFILL TAB ======================= -->
+    <section id="tab-autofill" class="tab-panel">
+      <div class="form-row check">
+        <label><input id="af-enabled" type="checkbox"> JobHunter is on</label>
+      </div>
+      <p id="af-disabled-hint" hidden>
+        Turn JobHunter on to fill forms, memorize answers, and answer questions with AI.
+        When it's off, nothing happens on the page — you can still block specific sites below.
+      </p>
+      <div class="form-row check">
+        <label><input id="af-onload" type="checkbox"> Auto-fill fields when a form is detected</label>
+      </div>
+      <div class="form-row check">
+        <label><input id="af-overwrite" type="checkbox"> Overwrite fields that already have a value</label>
+      </div>
+      <div class="form-row check">
+        <label><input id="af-highlight" type="checkbox"> Flash filled fields so I can review them</label>
+      </div>
+      <div class="form-row check">
+        <label><input id="af-learn" type="checkbox"> Memorize the answers I type</label>
+      </div>
+      <div class="form-row">
+        <label for="af-blocked">Never run on these sites (one host per line)</label>
+        <textarea id="af-blocked" rows="4" placeholder="example.com"></textarea>
+        <span class="sub">Hosts like <code>workday.com</code> or <code>greenhouse.io</code>.</span>
+      </div>
+      <div class="status-line"><span id="af-status"></span></div>
+    </section>
+
+    <!-- ======================= LOGS TAB ======================= -->
+    <section id="tab-logs" class="tab-panel">
+      <p class="hint">
+        Real-time fill diagnostics — click <b>Autofill this page</b> in the popup, then switch here
+        to see exactly what happened. No DevTools needed.
+      </p>
+      <div id="log-profile-status" class="log-profile-banner" style="display:none"></div>
+      <div class="memory-tools">
+        <button id="log-refresh" class="primary-btn">↺ Refresh logs</button>
+        <button id="log-clear" class="danger-btn">Clear logs</button>
+        <span id="log-status" class="status"></span>
+      </div>
+      <div id="log-entries" class="log-entries">
+        <p class="empty-note">No logs yet — click "Autofill this page" on a job form, then refresh here.</p>
+      </div>
+    </section>
+
+    <!-- ======================= MODELS TAB ======================= -->
+    <section id="tab-models" class="tab-panel">
+      <h2>Which model does what</h2>
+      <p class="hint">
+        JobHunter sends <b>questions and reflections</b> to your text model and
+        <b>page screenshots</b> to a vision model. Hermes models are text-only, so a
+        vision model must be picked separately — otherwise vision calls are skipped
+        and the reason is written to the Errors tab instead of failing silently.
+        The server address / API key live on the <b>AI Settings</b> tab.
+      </p>
+
+      <div class="panel-grid">
+        <div class="panel-box">
+          <h3>Text model <span class="sub">(questions, cover letters, reflections)</span></h3>
+          <label class="cell"><span>Model id</span>
+            <input id="mdl-text" type="text" spellcheck="false" placeholder="nousresearch/hermes-3-llama-3.1-8b">
+          </label>
+          <div id="mdl-text-presets" class="preset-list"></div>
+        </div>
+        <div class="panel-box">
+          <h3>Vision model <span class="sub">(reads screenshots)</span></h3>
+          <label class="cell"><span>Model id</span>
+            <input id="mdl-vision" type="text" spellcheck="false" placeholder="qwen/qwen2.5-vl-7b-instruct">
+          </label>
+          <div id="mdl-vision-presets" class="preset-list"></div>
+          <p id="mdl-vision-warn" class="warn-note" hidden></p>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <label><input id="mdl-autovision" type="checkbox"> Fall back to the vision model when fields stay unknown</label>
+      </div>
+      <div class="form-row">
+        <button id="mdl-save" class="primary-btn">Save model roles</button>
+        <button id="mdl-test" class="mini-btn">Test connection &amp; list models</button>
+        <span id="mdl-status" class="status"></span>
+      </div>
+      <div class="model-list" hidden id="mdl-found">
+        <h3>Models found — click to assign</h3>
+        <div id="mdl-found-list"></div>
+      </div>
+    </section>
+
+    <!-- ======================= AUTOPILOT TAB ======================= -->
+    <section id="tab-autopilot" class="tab-panel">
+      <h2>Autopilot</h2>
+      <p class="hint">
+        Autopilot fills a whole application without a click per field. In
+        <b>fill &amp; step</b> it also clicks Next/Continue through multi-step forms
+        but stops before the final Submit so you can review. <b>Fully autonomous</b>
+        removes that stop — only use it on sites you trust.
+      </p>
+
+      <div class="form-row">
+        <label><input id="ap-enabled" type="checkbox"> Enable autopilot</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-mode-sel">Mode</label>
+        <select id="ap-mode-sel">
+          <option value="fill-only">Fill only — never click</option>
+          <option value="fill-and-step">Fill &amp; step through — stop before Submit</option>
+          <option value="full">Fully autonomous — clicks Submit too</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-confirm" type="checkbox"> Always keep the final Submit manual</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-answer" type="checkbox"> Answer open questions (memory + AI) each step</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-vision" type="checkbox"> Use the vision model when the DOM pass stalls</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-sensitive" type="checkbox"> Never touch passwords / SSN / payment / agreement fields</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-dmin">Delay between actions (ms)</label>
+        <input id="ap-dmin" type="number" min="0" max="10000" step="50">
+        <input id="ap-dmax" type="number" min="0" max="15000" step="50">
+      </div>
+      <div class="form-row">
+        <label for="ap-maxsteps">Max steps per application</label>
+        <input id="ap-maxsteps" type="number" min="1" max="40" step="1">
+        <label for="ap-maxtabs">Max tabs per run</label>
+        <input id="ap-maxtabs" type="number" min="1" max="50" step="1">
+      </div>
+      <div class="form-row">
+        <label><input id="ap-scantabs" type="checkbox"> Scan every open tab when the popup opens</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-allow">Only these boards</label>
+        <input id="ap-allow" type="text" spellcheck="false" placeholder="linkedin, indeed, bayt">
+      </div>
+      <div class="form-row">
+        <label for="ap-block">Never these boards</label>
+        <input id="ap-block" type="text" spellcheck="false" placeholder="e.g. workday">
+      </div>
+      <p class="hint">
+        Known board ids: <span id="ap-board-ids" class="board-ids"></span>
+      </p>
+      <div class="form-row">
+        <button id="ap-save" class="primary-btn">Save autopilot settings</button>
+        <button id="ap-scan" class="mini-btn">🔎 Read all tabs</button>
+        <button id="ap-run" class="mini-btn">🚀 Run on job tabs</button>
+        <button id="ap-stop" class="mini-btn">■ Stop all</button>
+        <span id="ap-status" class="status"></span>
+      </div>
+      <h2>Last run — tab by tab</h2>
+      <div id="ap-run-detail" class="run-list"></div>
+      <h2>Recent runs</h2>
+      <div id="ap-runs" class="run-list"></div>
+    </section>
+
+    <!-- ======================= LEARNING TAB ======================= -->
+    <section id="tab-learning" class="tab-panel">
+      <h2>Learning from mistakes</h2>
+      <p class="hint">
+        Every failed autopilot step is recorded. Heuristic lessons (which selector
+        actually worked, which answer a site accepted) are learned automatically;
+        with <b>AI reflection</b> on, the local model is also asked to explain a
+        stall and propose reusable lessons. Learned selectors are tried before the
+        built-in ones on the sites where they were learned.
+      </p>
+      <div class="form-row">
+        <label><input id="ln-enabled" type="checkbox"> Learn from autopilot outcomes</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ln-apply" type="checkbox"> Use learned selectors before built-in ones</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ln-reflect" type="checkbox"> Ask the local model to analyse failures</label>
+      </div>
+      <div class="form-row">
+        <label for="ln-minconf">Minimum confidence to apply a lesson</label>
+        <input id="ln-minconf" type="number" min="0" max="1" step="0.05">
+      </div>
+      <div class="form-row">
+        <button id="ln-save" class="primary-btn">Save learning settings</button>
+        <button id="ln-refresh" class="mini-btn">↺ Refresh</button>
+        <button id="ln-clear" class="danger-btn">Forget everything learned</button>
+        <span id="ln-status" class="status"></span>
+      </div>
+      <p id="ln-summary" class="hint"></p>
+      <div id="ln-list" class="lesson-list"></div>
+    </section>
+
+    <!-- ======================= ERRORS TAB ======================= -->
+    <section id="tab-errors" class="tab-panel">
+      <h2>Structured errors</h2>
+      <p class="hint">
+        Failures filed by the fill engine and autopilot, grouped by site + stage.
+        The count shows how often the same problem came back.
+      </p>
+      <div class="memory-tools">
+        <button id="err-refresh" class="mini-btn">↺ Refresh</button>
+        <button id="err-clear" class="danger-btn">Clear all</button>
+        <span id="err-status" class="status"></span>
+      </div>
+      <div id="err-list" class="error-list"></div>
+    </section>
+
+    <!-- ======================= DATA TAB ======================= -->
+    <section id="tab-data" class="tab-panel">
+      <h2>Backup / transfer</h2>
+      <p class="hint">
+        Export your CV, remembered answers, and settings as one JSON file. You can import
+        it into the <b>JobHunter Desktop</b> app (screen OCR) or a second browser.
+      </p>
+      <div class="form-row">
+        <button id="data-export" class="primary-btn">Export everything (.json)</button>
+      </div>
+      <div class="form-row">
+        <button id="data-import" class="primary-btn">Import from file…</button>
+        <input id="data-import-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <h2>Desktop console</h2>
+      <p class="hint">
+        The JobHunter desktop app keeps the same jobs, applications, remembered answers,
+        lessons and errors in one local file, and adds the screen-OCR filler. Start it, then
+        push or pull here. Nothing leaves your computer — the console listens on
+        127.0.0.1 (loopback) only.
+      </p>
+      <div class="form-row">
+        <button id="sync-push" class="primary-btn">↑ Push to desktop</button>
+        <button id="sync-pull" class="mini-btn">↓ Pull from desktop</button>
+        <button id="sync-check" class="mini-btn">Check bridge</button>
+        <span id="sync-status" class="status"></span>
+      </div>
+
+      <h2>Danger zone</h2>
+      <div class="form-row">
+        <button id="data-wipe" class="danger-btn">Delete all data</button>
+      </div>
+      <div class="status-line"><span id="data-status"></span></div>
+    </section>
+  </main>
+
+  <script src="../lib/api.js"></script>
+  <script src="../lib/schema.js"></script>
+  <script src="../lib/storage.js"></script>
+  <script src="../lib/models.js"></script>
+  <script src="../lib/jobboards.js"></script>
+  <script src="../lib/learning.js"></script>
+  <script src="options.js"></script>
+  <script src="panels.js"></script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JobHunter Desktop</title>
+  <link rel="stylesheet" href="ocr.css">
+</head>
+<body>
+  <header>
+    <span class="logo">⚡</span>
+    <div>
+      <h1>JobHunter Desktop</h1>
+      <p>Scans your screen, finds form fields by OCR, and fills them from your CV.</p>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <button id="btn-capture" class="primary">📷 Scan my screen</button>
+    <span id="ocr-status" class="status"></span>
+    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" id="hide-window" checked> Hide window while filling</label>
+    <button id="btn-import">Import from extension backup…</button>
+    <input id="import-file" type="file" accept=".json,application/json" hidden>
+  </div>
+
+  <div class="layout">
+    <main>
+      <div id="results-placeholder" class="placeholder">
+        <p>Click <b>Scan my screen</b>.</p>
+        <p class="sub">OCR reads labels like "First name", "LinkedIn profile URL", or "Why do you want to work here?".
+        Recognized fields get filled with your CV values or AI answers — you confirm each one.</p>
+        <p class="sub">Tip: position the job application window beside this one so the click lands on the right field.
+        If a click misses, use <b>Copy</b> and paste manually.</p>
+      </div>
+      <table id="results" class="results" hidden>
+        <thead>
+          <tr><th style="width:6%"></th><th style="width:30%">Field (as read)</th><th style="width:38%">Value</th><th style="width:26%">Action</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </main>
+
+    <aside>
+      <h2>Local AI</h2>
+      <div class="field">
+        <label for="llm-provider">Server type</label>
+        <select id="llm-provider">
+          <option value="openai">LM Studio / other OpenAI-compatible server</option>
+          <option value="openrouter">OpenRouter (https://openrouter.ai)</option>
+          <option value="ollama">Ollama</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="llm-endpoint">Endpoint</label>
+        <input id="llm-endpoint" type="text" spellcheck="false" placeholder="http://127.0.0.1:1234/v1">
+      </div>
+      <div class="field">
+        <label for="llm-model">Model</label>
+        <input id="llm-model" type="text" spellcheck="false" placeholder="local-model">
+      </div>
+      <div class="field">
+        <label for="llm-apikey">API key (optional)</label>
+        <input id="llm-apikey" type="password" placeholder="only if required">
+      </div>
+      <button id="btn-test" class="primary small">Test connection</button>
+      <span id="llm-status" class="status"></span>
+
+      <h2>My data</h2>
+      <p class="sub">Profile and remembered answers live in the extension too. Export from the
+      extension's <b>Data</b> tab and import here, or just use the AI above — it reads whatever
+      profile you imported.</p>
+      <p class="sub" id="data-note">No profile imported yet.</p>
+    </aside>
+  </div>
+
+  <script src="../node_modules/tesseract.js/dist/tesseract.min.js"></script>
+  <script src="ocr.js"></script>
+</body>
+</html>

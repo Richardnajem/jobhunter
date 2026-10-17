@@ -1,0 +1,345 @@
+/*
+ * Shared field schema + label classification.
+ * Used by: content script (detection), popup, options page, tests, desktop app.
+ * Exposes globalThis.SchemaLib with pure functions (no DOM, no storage).
+ */
+(function () {
+  'use strict';
+
+  /* ---------------------------- text helpers ---------------------------- */
+
+  function normalizeText(text) {
+    return String(text == null ? '' : text)
+      .toLowerCase()
+      .replace(/[\u2019\u2018]/g, "'")
+      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function tokens(text) {
+    return normalizeText(text).split(' ').filter(Boolean);
+  }
+
+  /**
+   * Similarity between two labels, 0..1.
+   * Jaccard on tokens, with a bonus when one label is contained in the other.
+   */
+  function labelSimilarity(a, b) {
+    const ta = tokens(a);
+    const tb = tokens(b);
+    if (!ta.length || !tb.length) return 0;
+    if (a === b) return 1;
+    const na = normalizeText(a);
+    const nb = normalizeText(b);
+    if (na.includes(nb) || nb.includes(na)) {
+      const shorter = Math.min(ta.length, tb.length);
+      return Math.max(0.75, shorter / Math.max(ta.length, tb.length));
+    }
+    const setB = new Set(tb);
+    let overlap = 0;
+    for (const t of ta) if (setB.has(t)) overlap++;
+    return overlap / (ta.length + tb.length - overlap);
+  }
+
+  /* ------------------------------ schema ------------------------------ */
+
+  /**
+   * The fields a job application asks for, mapped to keys in profile.basics.
+   * `autocomplete` = standard HTML autocomplete attribute values.
+   * `keywords`    = label phrases/tokens, most specific first.
+   */
+  const PROFILE_FIELDS = [
+    { key: 'fullName', label: 'Full name', autocomplete: ['name'], keywords: ['full name', 'legal full name', 'legal name', 'your name', 'applicant name', 'name'] },
+    { key: 'firstName', label: 'First name', autocomplete: ['given-name'], keywords: ['first name', 'given name', 'preferred first name', 'preferred name', 'forename', 'first'] },
+    { key: 'lastName', label: 'Last name', autocomplete: ['family-name'], keywords: ['last name', 'family name', 'surname', 'last'] },
+    { key: 'email', label: 'Email', type: 'email', autocomplete: ['email'], keywords: ['email address', 'email', 'e mail', 'e-mail', 'mail address'] },
+    { key: 'phone', label: 'Phone', type: 'tel', autocomplete: ['tel', 'tel-national', 'tel-country-code'], keywords: ['phone number', 'telephone number', 'mobile number', 'phone', 'telephone', 'mobile', 'cell', 'contact number'] },
+    { key: 'address', label: 'Street address', autocomplete: ['address-line1'], keywords: ['street address', 'personal address', 'home address', 'address line 1', 'address', 'street'] },
+    { key: 'city', label: 'City', autocomplete: ['address-level2'], keywords: ['city', 'town'] },
+    { key: 'state', label: 'State / Province', autocomplete: ['address-level1'], keywords: ['state', 'province', 'region'] },
+    { key: 'zip', label: 'ZIP / Postal code', autocomplete: ['postal-code'], keywords: ['zip code', 'postal code', 'postcode', 'zip', 'postal'] },
+    { key: 'country', label: 'Country', autocomplete: ['country-name'], keywords: ['country of residence', 'select country', 'country'] },
+    { key: 'location', label: 'Current location', keywords: ['current location', 'location', 'where are you based', 'where are you located', 'based in', 'place of residence', 'residence'] },
+    { key: 'linkedin', label: 'LinkedIn URL', keywords: ['linkedin profile', 'linkedin url', 'linkedin', 'linked in'] },
+    { key: 'github', label: 'GitHub URL', keywords: ['github profile', 'github url', 'github', 'git hub'] },
+    { key: 'portfolio', label: 'Portfolio / Website', keywords: ['portfolio url', 'personal website', 'personal site', 'website url', 'portfolio', 'homepage', 'web site'] },
+    { key: 'pronouns', label: 'Pronouns', keywords: ['pronouns', 'pronoun'] },
+    { key: 'currentEmployer', label: 'Current employer', keywords: ['current employer', 'current company', 'present employer', 'employer name', 'company name'] },
+    { key: 'currentTitle', label: 'Current job title', keywords: ['current title', 'current position', 'current job title', 'present position', 'job title'] },
+    { key: 'desiredTitle', label: 'Desired role', keywords: ['desired title', 'desired position', 'position applying for', 'role applying for', 'desired job title', 'applying for'] },
+    { key: 'salaryExpectation', label: 'Salary expectation', keywords: ['salary expectation', 'expected salary', 'desired salary', 'desired compensation', 'salary requirements', 'compensation expectation', 'annual salary', 'salary'] },
+    { key: 'currentSalary', label: 'Current salary', keywords: ['current salary', 'current compensation', 'current pay', 'salary history', 'present salary', 'last drawn salary', 'last salary', 'monthly salary', 'current ctc', 'current package'] },
+    { key: 'noticePeriod', label: 'Notice period', keywords: ['notice period', 'notice required'] },
+    { key: 'startDate', label: 'Start date / availability', keywords: ['start date', 'available date', 'date available', 'availability date', 'available from', 'earliest start', 'when can you start', 'start working', 'available to start'] },
+    { key: 'citizenship', label: 'Work authorization', keywords: ['legally authorized to work', 'legally entitled to work', 'authorized to work', 'entitled to work', 'work authorization', 'work authorisation', 'country of employment', 'eligible to work', 'right to work', 'work eligibility', 'citizenship', 'permanent resident'] },
+    { key: 'visaSponsorship', label: 'Visa sponsorship', keywords: ['visa sponsorship', 'require visa sponsorship', 'require sponsorship', 'require visa', 'need visa sponsorship', 'sponsorship now or in future', 'sponsorship now or in the future', 'visa required', 'visa status'] },
+    { key: 'gender', label: 'Gender', keywords: ['gender', 'sex'] },
+    { key: 'veteranStatus', label: 'Veteran status', keywords: ['veteran status', 'veteran', 'military status', 'armed forces'] },
+    { key: 'disabilityStatus', label: 'Disability status', keywords: ['disability status', 'disability', 'disabilities', 'accommodation'] },
+    { key: 'race', label: 'Race / Ethnicity', keywords: ['race', 'ethnicity', 'ethnic', 'hispanic'] },
+    { key: 'languages', label: 'Languages', keywords: ['languages', 'language'] },
+    { key: 'summary', label: 'Professional summary', type: 'textarea', keywords: ['professional summary', 'profile summary', 'about me', 'summary', 'bio', 'introduce yourself', 'tell me about yourself'] },
+    { key: 'skills', label: 'Skills', type: 'textarea', keywords: ['skills', 'skill set', 'technical skills', 'core competencies'] },
+    { key: 'experience', label: 'Work experience', type: 'textarea', keywords: ['work experience', 'employment history', 'professional experience', 'work history', 'relevant experience', 'experience'] },
+    { key: 'education', label: 'Education summary', type: 'textarea', keywords: ['education summary', 'educational background', 'academic background', 'education'] },
+    { key: 'school', label: 'School / University', keywords: ['school name', 'university name', 'college name', 'institution name', 'university', 'college', 'institution', 'school'] },
+    { key: 'degree', label: 'Degree earned', keywords: ['highest degree', 'degree earned', 'degree type', 'level of education', 'degree'] },
+    { key: 'major', label: 'Major / Field of study', keywords: ['major field', 'field of study', 'discipline', 'area of study', 'major'] },
+    { key: 'minor', label: 'Minor', keywords: ['minor field', 'academic minor', 'minor'] },
+    { key: 'graduationYear', label: 'Graduation Year / Date', keywords: ['graduation year', 'year of graduation', 'graduation date', 'completion year', 'grad year'] },
+    { key: 'coverLetter', label: 'Cover letter', type: 'textarea', keywords: ['cover letter', 'cover note', 'motivation letter', 'letter of motivation'] },
+    { key: 'howHeard', label: 'How did you hear about this job', keywords: ['how did you hear about us', 'how did you learn about this job opening', 'how did you hear about this job', 'how did you hear about this position', 'how did you learn about this job', 'learn about this job opening', 'how did you hear', 'how did you learn', 'learn about this job', 'how did you find out', 'referral source', 'job source', 'heard about us', 'heard about this job', 'where did you hear', 'how did you find'] },
+    { key: 'referral', label: 'Referral contact', keywords: ['referral name', 'referral contact', 'referral', 'employee referral'] },
+    { key: 'headline', label: 'Professional title / Headline', keywords: ['headline', 'professional title', 'profile title', 'sub title', 'subtitle'] },
+    { key: 'certifications', label: 'Certifications', type: 'textarea', keywords: ['certifications', 'certification', 'licenses', 'certificates', 'accreditations', 'professional certifications'] },
+    { key: 'projects', label: 'Projects & Highlights', type: 'textarea', keywords: ['projects and highlights', 'projects', 'key projects', 'project highlights', 'project portfolio', 'major projects', 'notable projects'] },
+    { key: 'references', label: 'References', type: 'textarea', keywords: ['references', 'reference name', 'professional references'] },
+    { key: 'resumeText', label: 'Paste resume / CV', type: 'textarea', keywords: ['paste your resume', 'paste resume', 'resume text', 'cv text'] },
+  ];
+
+  /*
+   * Precompiled keyword tables. classifyLabel runs once per field per scan,
+   * so every keyword is normalized/tokenized once at load time instead of on
+   * every call. Scoring semantics are identical to matching on PROFILE_FIELDS.
+   */
+  const COMPILED_FIELDS = PROFILE_FIELDS.map((field) => {
+    const phrases = [];
+    const words = [];
+    for (const kw of field.keywords) {
+      const k = normalizeText(kw);
+      if (!k) continue;
+      if (k.includes(' ')) phrases.push({ text: k, words: k.split(' ').length });
+      else words.push(k);
+    }
+    return { key: field.key, autocomplete: field.autocomplete || null, phrases, words };
+  });
+
+  /* Never memorize or auto-fill these (privacy). */
+  const SENSITIVE_TOKENS = [
+    'password', 'passwd', 'pwd', 'ssn', 'social security', 'credit card', 'card number',
+    'cvv', 'cvc', 'security question', 'security answer', 'routing', 'bank account',
+    'bank number', 'tax id', 'tax identification', 'ein', 'driver s license number',
+    'passport number', 'one time code', 'otp', 'pin code',
+  ];
+
+  /* Words/phrases that mark a field as an open-ended question.
+   * Note: These should NOT overlap with PROFILE_FIELDS keywords for fields
+   * that have dedicated profile keys (e.g. 'notice period' -> noticePeriod,
+   * 'salary expectation' -> salaryExpectation). Those are handled by the
+   * profile matching first; only the open-ended variants reach here.
+   */
+  const QUESTION_HINTS = [
+    'tell me about', 'tell us about', 'describe', 'explain', 'why do you', 'why are you',
+    'why should we', 'why us', 'what is your', 'what are your', 'what would', 'how do you',
+    'how would', 'how many', 'have you', 'do you', 'are you', 'would you', 'could you',
+    'can you', 'what makes', 'where do you', 'when can you', 'additional information',
+    'additional comments', 'anything else', 'anything you would like', 'anything we should',
+    'more about you', 'about yourself', 'short introduction',
+    'years of experience', 'years experience', 'please share', 'briefly describe',
+    'in a few sentences', 'what interests you', 'what excites you', 'why do want',
+    'willing to relocate', 'hybrid or remote', 'preferred shift',
+  ];
+
+  /* Phrases that mark a field as a terms/agreement control. */
+  const CONSENT_HINTS = ['agree', 'consent', 'terms', 'certify', 'acknowledge', 'authorize us', 'permission'];
+
+  function isSensitiveLabel(label) {
+    const n = normalizeText(label);
+    if (!n) return false;
+    return SENSITIVE_TOKENS.some((t) => n.includes(t));
+  }
+
+  function isQuestionLabel(label) {
+    // Check the raw text first: if it contains '?', it's a question (even if followed by '*' or '(Required)')
+    const raw = String(label == null ? '' : label).trim();
+    if (raw.includes('?')) return true;
+    const n = normalizeText(label);
+    if (!n) return false;
+    return QUESTION_HINTS.some((h) => n.includes(h));
+  }
+
+  /* --------------------------- classification --------------------------- */
+
+  /**
+   * Classify a form-field label.
+   * Returns one of:
+   *   { kind: 'profile', profileKey, score }
+   *   { kind: 'memory',  memoryId, memoryLabel, score }
+   *   { kind: 'question', score }
+   *   { kind: 'resume', score }    // a resume/CV upload field
+   *   { kind: 'consent', score }   // terms/agreement — never auto-check
+   *   { kind: 'unknown', score: 0 }
+   */
+  function classifyLabel(label, autocomplete, memory) {
+    const n = normalizeText(label);
+    const ac = String(autocomplete || '').toLowerCase().trim();
+
+    if (n.includes('resume') || n.includes('upload cv') || n === 'cv') {
+      return { kind: 'resume', score: 5 };
+    }
+    const consentHints = CONSENT_HINTS;
+    if (consentHints.some((h) => n.includes(h)) && !n.includes('work authorization')) {
+      return { kind: 'consent', score: 5 };
+    }
+
+    let best = null;
+    const nTokens = n.split(' ');
+    const nWords = new Set(nTokens);
+    for (const field of COMPILED_FIELDS) {
+      let score = 0;
+      let firstIdx = Infinity; // earliest matched keyword position — tie-breaker
+      if (field.autocomplete && ac && field.autocomplete.includes(ac)) {
+        score += 12;
+        firstIdx = -1;
+      }
+      for (const p of field.phrases) {
+        if (n.includes(p.text)) {
+          score += 6 + p.words;
+          const at = n.indexOf(p.text);
+          if (at < firstIdx) firstIdx = at;
+        }
+      }
+      for (const w of field.words) {
+        if (nWords.has(w)) {
+          score += 2;
+          const at = nTokens.indexOf(w);
+          if (at >= 0 && at < firstIdx) firstIdx = at;
+        } else if (w.length >= 5 && n.includes(w)) {
+          score += 1;
+          const at = n.indexOf(w);
+          if (at >= 0 && at < firstIdx) firstIdx = at;
+        }
+      }
+      if (score > 0 &&
+          (!best || score > best.score || (score === best.score && firstIdx < best.firstIdx))) {
+        best = { kind: 'profile', profileKey: field.key, score, firstIdx };
+      }
+    }
+
+    const question = isQuestionLabel(n);
+
+    // A question mark usually means "answer in your own words" → treat as
+    // question, unless there's a strong (phrase/autocomplete) profile match.
+    if (best && question && best.score < 6) {
+      best = null;
+    }
+    if (best && best.score >= 2) return best;
+
+    if (Array.isArray(memory) && memory.length) {
+      let memBest = null;
+      for (const m of memory) {
+        const s = labelSimilarity(n, m.labelKey || m.label || '');
+        if (s >= 0.5 && (!memBest || s > memBest.score)) {
+          memBest = { kind: 'memory', memoryId: m.id, memoryLabel: m.label, score: s };
+        }
+      }
+      if (memBest) return memBest;
+    }
+
+    if (question) return { kind: 'question', score: 1 };
+    if (best) return best; // weak single-token match
+
+    // Last resort before declaring the label unknown: token-similarity match
+    // against the dictionary (e.g. "Contact number" -> phone).
+    const fuzzy = bestProfileKeyFor(n);
+    if (fuzzy) return fuzzy;
+    return { kind: 'unknown', score: 0 };
+  }
+
+  /**
+   * Fuzzy fallback: a label that shares no keyword with the dictionary but is
+   * still close to a known CV field's label/keywords (token similarity) maps
+   * to that profile field. Catches near-miss labels like "Contact number" or
+   * "Phone (mobile)" so more fields get filled from the CV.
+   * Returns { kind: 'profile', profileKey, score } or null.
+   */
+  function bestProfileKeyFor(label) {
+    const n = normalizeText(label);
+    if (!n) return null;
+    let best = null;
+    for (const field of PROFILE_FIELDS) {
+      for (const candidate of [field.label].concat(field.keywords)) {
+        const s = labelSimilarity(n, candidate);
+        if (s >= 0.5 && (!best || s > best.score)) {
+          best = { kind: 'profile', profileKey: field.key, score: s };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Best memory answer similar to a label (used to seed AI answers).
+   * Strict on purpose: a memory entry must be about the SAME question, not
+   * merely share a keyword with it. "What is your current salary?" must not
+   * resurface an answer saved for "What is your notice period?" just because
+   * both contain "your". Accepted matches, best first:
+   *   1. identical normalized labels (exact)
+   *   2. one label contains the other AND the shorter is a real phrase
+   *      (≥2 words) — "salary expectations" ⊂ "what are your salary expectations"
+   *   3. at least half of the label's meaningful (non-stopword) tokens
+   *      appear in the memory label — filler-only overlaps ("what is your…")
+   *      and single generic adjectives ("current") never match on their own.
+   */
+  const STOPWORDS = new Set([
+    'what', 'is', 'your', 'you', 'the', 'a', 'an', 'are', 'do', 'does', 'did',
+    'of', 'in', 'on', 'for', 'to', 'and', 'or', 'with', 'please', 'tell', 'us',
+    'me', 'about', 'this', 'that', 'it', 'be', 'was', 'were', 'have', 'has',
+    'can', 'could', 'would', 'will', 'if', 'at', 'as', 'by', 'from', 'my',
+    'describe', 'explain', 'share', 'briefly', 'detail',
+    'current', 'present', 'ideal',
+  ]);
+  function bestMemoryFor(label, memory) {
+    if (!Array.isArray(memory) || !memory.length) return null;
+    const nl = normalizeText(label);
+    if (!nl) return null;
+    const lTokens = tokens(nl).filter((t) => !STOPWORDS.has(t));
+    let best = null;
+    for (const m of memory) {
+      const mk = normalizeText(m.labelKey || m.label || '');
+      if (!mk) continue;
+      let score = 0;
+      if (mk === nl) {
+        score = 1;
+      } else {
+        const longer = mk.length >= nl.length ? mk : nl;
+        const shorter = mk.length >= nl.length ? nl : mk;
+        const contained = longer.includes(shorter);
+        const shortWords = tokens(shorter).length;
+        if (contained && shortWords >= 2) {
+          score = 0.75;
+        } else {
+          const s = labelSimilarity(nl, mk);
+          // Decisive-token check: at least one meaningful (non-stopword)
+          // token of the label must appear in the memory label, AND a
+          // meaningful share of the label's decisive tokens must match.
+          // Filler-only overlap ("what is your …") never matches, and a
+          // single shared generic adjective ("current") is not enough when
+          // the questions differ — "current location" ≠ "current salary".
+          const mTok = new Set(tokens(mk));
+          const mDecisive = tokens(mk).filter((t) => !STOPWORDS.has(t));
+          const shared = lTokens.filter((t) => mTok.has(t));
+          const decisiveRatio = shared.length / Math.min(lTokens.length, mDecisive.length || 1);
+          if (shared.length > 0 && (decisiveRatio >= 0.5 || lTokens.length === 1) && s >= 0.15) {
+            score = s + 0.1 * shared.length; // more decisive overlaps = better
+          }
+        }
+      }
+      if (score > 0 && (!best || score > best.score)) best = { entry: m, score };
+    }
+    return best ? best.entry : null;
+  }
+
+  globalThis.SchemaLib = {
+    PROFILE_FIELDS,
+    normalizeText,
+    tokens,
+    labelSimilarity,
+    isSensitiveLabel,
+    isQuestionLabel,
+    classifyLabel,
+    bestMemoryFor,
+    bestProfileKeyFor,
+  };
+})();

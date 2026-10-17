@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SPA multi-step form fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; }
+    .step { display: none; }
+    .step.active { display: block; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    input, textarea { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+    .nav { margin-top: 18px; display: flex; gap: 10px; }
+    button { padding: 8px 18px; }
+    .stepper { font-size: 13px; color: #666; margin-bottom: 18px; }
+  </style>
+</head>
+<body>
+  <h2>Multi-step application (SPA)</h2>
+  <div class="stepper">Step <span id="spa-step-num">1</span> of 2</div>
+
+  <div id="spa-step-1" class="step active">
+    <div class="field">
+      <label for="spa_fullName">Full Name</label>
+      <input type="text" id="spa_fullName" name="fullName">
+    </div>
+    <div class="field">
+      <label for="spa_email">Email</label>
+      <input type="email" id="spa_email" name="email">
+    </div>
+    <div class="field">
+      <label for="spa_phone">Phone</label>
+      <input type="tel" id="spa_phone" name="phone">
+    </div>
+    <div class="nav"><button type="button" id="spa_next">Next →</button></div>
+  </div>
+
+  <div id="spa-step-2" class="step">
+    <div class="field">
+      <label for="spa_city">City</label>
+      <input type="text" id="spa_city" name="city">
+    </div>
+    <div class="field">
+      <label for="spa_linkedin">LinkedIn URL</label>
+      <input type="text" id="spa_linkedin" name="linkedin">
+    </div>
+    <div class="field">
+      <label for="spa_years">How many years of experience do you have?</label>
+      <input type="text" id="spa_years" name="years">
+    </div>
+    <div class="field">
+      <label for="spa_summary">Tell me about yourself</label>
+      <textarea id="spa_summary" name="summary" rows="4"></textarea>
+    </div>
+    <div class="nav"><button type="button" id="spa_back">← Back</button></div>
+  </div>
+
+  <script>
+  // Simulate a SPA: step 2 mounts 2.5s AFTER load (after the extension's
+  // initial scan + autofill), so the MutationObserver rescan must pick it up.
+  document.getElementById('spa_next').addEventListener('click', () => {
+    document.getElementById('spa-step-1').classList.remove('active');
+    document.getElementById('spa-step-2').classList.add('active');
+    document.getElementById('spa-step-num').textContent = '2';
+  });
+  document.getElementById('spa_back').addEventListener('click', () => {
+    document.getElementById('spa-step-2').classList.remove('active');
+    document.getElementById('spa-step-1').classList.add('active');
+    document.getElementById('spa-step-num').textContent = '1';
+  });
+  </script>
+  <form hidden></form>
+</body>
+</html>
