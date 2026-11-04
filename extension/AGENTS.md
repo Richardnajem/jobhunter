@@ -36,6 +36,7 @@ HTTP (`lib/api.js`), `pdf-parse` (Node-side, in the desktop/builder tooling).
 | `options/` | Full options page (`options.html/js/css`) |
 | `lib/api.js` | Local AI client (LM Studio / Ollama) |
 | `lib/storage.js` | The single source of truth for saved state |
+| `lib/matching.js` | CV ↔ posting scoring (role families, seniority, exclude list) — used by the job-search driver |
 | `lib/schema.js` | CV/answer schema |
 | `lib/prompt.js` | Prompt building for the AI |
 | `lib/jaflog.js` | **Error/activity logging** |
@@ -58,6 +59,9 @@ HTTP (`lib/api.js`), `pdf-parse` (Node-side, in the desktop/builder tooling).
 | Options / settings screen | `options/options.js`, `options/options.html` |
 | Logging | `lib/jaflog.js` |
 | Extension background behaviour | `background.js` |
+| CV matching (what counts as "my kind of job") | `lib/matching.js` |
+| Reading a results list into postings | `lib/jobboards.js` (`jobsFromSearchDocument`, `isSearchResults`) |
+| Search run → matched postings → apply, and the external-apply handoff | `background.js` (`collectSearchMatches`, `followExternalApply`) |
 | Build / packaging | `scripts/build.js`, `scripts/check.js` |
 | "build failed: EPERM / could not replace dist/extension" | not a code bug — `swapIn()` in `scripts/build.js` retries a locked folder and then names the cause (browser holding the unpacked build, OneDrive, antivirus). Close that handle; the previous `dist/extension` is left intact |
 
@@ -74,6 +78,7 @@ npm test        # node --test test/*.test.js   (detector, fill-button, prompt, s
 npm run check   # scripts/check.js — validates the build
 npm run build   # -> dist/extension (Load unpacked)   [add --zip to also package]
 npm run e2e     # scripts/e2e.js (browser end-to-end; --gx for a variant)
+npm run e2e:search  # CV matches on a local https://www.linkedin.com fixture → Easy Apply + external apply
 npm run dev     # scripts/watch.js live rebuild
 ```
 
@@ -84,7 +89,37 @@ the detector, storage and prompt logic that are easy to break silently.
 
 - **Manifest V3, no bundler.** `dist/extension` is produced by copying runtime
   files; anything you add must be listed in `scripts/build.js` or it won't ship.
-  `npm run check` catches a manifest that references a missing file.
+  This bites hardest on a lib file: `background.js` `importScripts` throws, the
+  worker never starts, and the whole extension is dead while the popup still
+  renders. `npm run check` now verifies importScripts + manifest + popup/options
+  scripts against the build list.
+- **A results page is a queue, not an application.** Autopilot refuses it by
+  name; the search driver reads the cards (`collect-jobs`), scores them with
+  `lib/matching.js`, and opens each match as its own tab.
+- **Card parsing must not depend on LinkedIn's class names.** `jobsFromSearchDocument`
+  tries the known containers (`[data-occludable-job-id]`, `.job-card-container`,
+  …), then falls back to one card per `/jobs/view/` link, reading title →
+  company → location off the card's *text lines* (badges and the "Applied"
+  state line are excluded; a title containing the word "applied" is not a
+  state). A re-skin must cost a detail, never the whole list. When nothing can
+  be read, `searchProbe(document)` reports what the page held (`jobLinks`,
+  `cardContainers`, `listItems`) and that reaches the popup via `collect-jobs`
+  → `search.preview` — "0 postings" must always come with those counts.
+- **Only scriptable tabs enter a run.** `JobBoards.isScriptableUrl` (unit-tested)
+  rejects PDFs, add-on stores and non-http pages; `ensureContentInTab` reloads a
+  discarded tab once before injecting, and injection failures carry
+  `injectionAdvice()` so "cannot access contents" names its fix.
+- **A results page is never a saved job.** `isJobListing` returns false for a
+  results list (LinkedIn's `/jobs/search` pattern also prefix-matched
+  `/jobs/search-results/…`), `saveJob` refuses such a URL, and `pruneSavedJobs()`
+  (run on every worker start) drops rows an older build stored — reopening one
+  is what produced a mystery tab reading "No results found". `jobUrlKey()` makes
+  LinkedIn tracking params irrelevant, so one posting is one row and one tab.
+  `test/saved-jobs.test.js` pins all of it.
+- **Consent checkboxes are never ticked.** `content.js` skips
+  `checkbox-consent` groups (`I agree to the terms/privacy policy`) and logs the
+  skip; "agreement" is not a field to guess. `tools/e2e-search-apply.js` asserts
+  the box is still unchecked after a submitted application.
 - **Frames.** Cross-origin iframes are handled by a frame bridge — test on a
   Workday-style site when touching `detector.js`/`content.js`.
 - **Safety.** The engine must never touch passwords, SSNs, credit cards or

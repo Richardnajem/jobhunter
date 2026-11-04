@@ -622,11 +622,17 @@
         if (settings.autofill.highlight) row.radios.forEach((r) => D.highlight(r));
       }
     } else if (row.boxes) {
-      let value = row.value || row.profileValue || row.memoryValue ||
-        (row.kind === 'checkbox-consent' ? 'yes' : '');
+      if (row.kind === 'checkbox-consent') {
+        /* "I agree to the terms/privacy policy" is the user's decision, always:
+         * ticking it for them is the one thing this engine documents it will
+         * never do (a legal statement is not a form field to guess). */
+        jafLog('skip', `checkbox "${row.label}" SKIP: consent — left for you`);
+        return 0;
+      }
+      let value = row.value || row.profileValue || row.memoryValue || '';
       // Single Yes/No checkbox ("Do you have 3 years of experience? ☐Yes ☐No"):
-      // reasoner answers from CV facts. Consent boxes already default to yes.
-      if (!value && row.kind !== 'checkbox-consent' && row.boxes.length <= 2) {
+      // reasoner answers from CV facts.
+      if (!value && row.boxes.length <= 2) {
         const boxTexts = row.boxes.map((b) => String(b.text || '')).filter(Boolean);
         const isYesNoBoxes = boxTexts.length && boxTexts.every((t) => {
           const c = D.optionCanon(t);
@@ -718,6 +724,10 @@
         jafLog('ok', `field "${lbl}" OK: filled with "${String(value).slice(0, 50)}"`);
         filled++;
         touched.push(f.el);
+      } else if (D.isLazyPicker && D.isLazyPicker(f.el)) {
+        /* The page hasn't rendered the options yet (server-populated select).
+         * Naming that is useful; calling it an error is not. */
+        jafLog('skip', `field "${lbl}" SKIP: the list has no options yet — open it and pick "${String(value).slice(0, 40)}" by hand`);
       } else {
         jafLog('error', `field "${lbl}" ERROR: fillElement returned false for value "${String(value).slice(0, 50)}"`);
       }
@@ -759,6 +769,12 @@
     }
     for (const g of checkboxGroups) {
       if (g.sensitive) { jafLog('skip', `checkbox "${g.label}" SKIP: sensitive`); continue; }
+      if (g.kind === 'checkbox-consent') {
+        /* Never auto-tick an agreement / consent / terms box. The user ticks it;
+         * the run reports it as left for them rather than faking agreement. */
+        jafLog('skip', `checkbox "${g.label}" SKIP: consent — left for you`);
+        continue;
+      }
       let value = g.value;
       if (!value && g.profileKey) {
         value = D.resolveProfileValue ? D.resolveProfileValue(g.profileKey, profile) : '';
@@ -767,12 +783,9 @@
         // Try to answer from profile values matching the box option texts.
         value = findProfileValueForOptions({ label: g.label, boxes: g.boxes.map((b) => ({ el: null, text: b.text })) });
       }
-      // Consent checkboxes ("I agree to the terms"): check them unless the
-      // user turned the new opt-out off. Everything else only when we have a value.
-      if (!value && g.kind === 'checkbox-consent') value = 'yes';
-      // Single Yes/No checkbox ("…experience? ☐Yes ☐No" or one Yes-only box):
-      // let the boolean reasoner answer from CV facts.
-      if (!value && g.kind !== 'checkbox-consent' && g.boxes.length <= 2) {
+      /* Single Yes/No checkbox ("…experience? ☐Yes ☐No" or one Yes-only box):
+       * let the boolean reasoner answer from CV facts. */
+      if (!value && g.boxes.length <= 2) {
         const boxTexts = g.boxes.map((b) => String(b.text || '')).filter(Boolean);
         const isYesNoBoxes = boxTexts.length && boxTexts.every((t) => {
           const c = D.optionCanon(t);

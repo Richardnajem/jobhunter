@@ -219,6 +219,25 @@ label.cell select {
   color: inherit;
 }
 
+/* The one-press action: read every tab → record job pages → open the saved
+   ones that aren't open → apply on each. Bigger than the row buttons because
+   it is the button most people want. */
+.auto-start {
+  display: block;
+  width: calc(100% - 28px);
+  margin: 0 14px 6px;
+  font-size: 13px;
+  padding: 11px 10px;
+  font-weight: 600;
+}
+
+.auto-hint {
+  margin: 0 14px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #6b7280;
+}
+
 .btn-row {
   display: flex;
   gap: 6px;

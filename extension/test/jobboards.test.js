@@ -30,7 +30,12 @@ test('every board has a unique id and a listing pattern', () => {
 
 test('isJobListing is true on postings and false on search pages', () => {
   assert.equal(JB.isJobListing('https://www.linkedin.com/jobs/view/4012345678/'), true);
-  assert.equal(JB.isJobListing('https://www.linkedin.com/jobs/search/?keywords=ops'), true);
+  /* A results list is NOT a listing. LinkedIn's `/jobs/search` pattern also
+   * prefix-matches `/jobs/search-results/…`, which made every results page look
+   * like one posting: a search URL got saved as a job and later reopened as a
+   * mystery tab stuck on "No results found". */
+  assert.equal(JB.isJobListing('https://www.linkedin.com/jobs/search/?keywords=ops'), false);
+  assert.equal(JB.isJobListing('https://www.linkedin.com/jobs/search-results/?currentJobId=1'), false);
   assert.equal(JB.isJobListing('https://www.linkedin.com/feed/'), false);
   assert.equal(JB.isJobListing('https://example.com/'), false, 'non-board host is not a job listing');
 });
@@ -149,4 +154,313 @@ test('jobFromDocument picks the first matching selector per field', () => {
 test('jobFromDocument tolerates a document without querySelector', () => {
   assert.equal(JB.jobFromDocument(null, 'https://x.test'), null);
   assert.equal(JB.jobFromDocument({}, 'https://x.test'), null);
+});
+
+/* ---------------------- postings from a results list ---------------------- */
+
+function fakeTextNode(text) {
+  return { textContent: text };
+}
+
+function fakeLinkedInCard(opts) {
+  const o = opts || {};
+  const children = {};
+  if (o.title) children['.job-card-list__title'] = fakeTextNode(o.title);
+  if (o.company) children['.job-card-container__primary-description'] = fakeTextNode(o.company);
+  if (o.location) children['.job-card-container__metadata-item'] = fakeTextNode(o.location);
+  if (o.state) children['.job-card-container__footer-job-state'] = fakeTextNode(o.state);
+  if (o.href) children['a.job-card-container__link'] = { textContent: o.title || '', getAttribute: () => o.href };
+  const card = {
+    textContent: [o.title, o.company, o.location, o.state, o.easyApply ? 'Easy Apply' : ''].filter(Boolean).join(' '),
+    getAttribute: (k) => (k === 'data-job-id' && o.jobId ? o.jobId : null),
+    querySelector: (sel) => children[sel] || null,
+  };
+  return { textContent: card.textContent, querySelector: (sel) => (sel === 'div.job-card-container' ? card : null) };
+}
+
+function searchDoc(cards) {
+  return {
+    title: 'LinkedIn Jobs',
+    querySelectorAll: (sel) => (sel === 'li.scaffold-layout__list-item' ? cards : []),
+    querySelector: () => null,
+  };
+}
+
+test('isSearchResults tells a results list from one posting', () => {
+  assert.equal(JB.isSearchResults('https://www.linkedin.com/jobs/search/?keywords=operations'), true);
+  assert.equal(JB.isSearchResults('https://www.linkedin.com/jobs/collections/recommended/?currentJobId=1'), true);
+  assert.equal(JB.isSearchResults('https://www.linkedin.com/jobs/view/4012345678/'), false);
+  assert.equal(JB.isSearchResults('https://www.linkedin.com/feed/'), false);
+  assert.equal(JB.isSearchResults('https://example.com/jobs/search'), false, 'unknown hosts never count');
+  assert.equal(JB.isSearchResults(''), false);
+});
+
+test('jobsFromSearchDocument reads every card with its badges and canonical URL', () => {
+  const doc = searchDoc([
+    fakeLinkedInCard({
+      jobId: '4123456789',
+      href: '/jobs/view/4123456789/?eBP=CwEAAAG&trk=flagship',
+      title: 'B2B Sales Manager',
+      company: 'Haier',
+      location: 'Dubai, United Arab Emirates (On-site)',
+      state: 'Applied',
+      easyApply: true,
+    }),
+    fakeLinkedInCard({
+      jobId: '4987654321',
+      href: '/jobs/view/4987654321/',
+      title: 'Customer Experience Manager – Community Management',
+      company: 'Big Fish Consult',
+      location: 'Dubai, United Arab Emirates (On-site)',
+      easyApply: true,
+    }),
+  ]);
+
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search/?keywords=operations');
+  assert.equal(jobs.length, 2);
+  const [first, second] = jobs;
+  assert.equal(first.jobId, '4123456789');
+  assert.equal(first.title, 'B2B Sales Manager');
+  assert.equal(first.company, 'Haier');
+  assert.equal(first.location, 'Dubai, United Arab Emirates (On-site)');
+  assert.equal(first.url, 'https://www.linkedin.com/jobs/view/4123456789/', 'tracking params dropped');
+  assert.equal(first.easyApply, true);
+  assert.equal(first.applied, true);
+  assert.equal(second.applied, false);
+  assert.equal(second.board, 'linkedin');
+});
+
+test('jobsFromSearchDocument dedupes cards and links for the same posting', () => {
+  const card = fakeLinkedInCard({ jobId: '4123456789', href: '/jobs/view/4123456789/', title: 'Operations Manager' });
+  const doc = {
+    title: 'LinkedIn',
+    querySelectorAll: (sel) => {
+      if (sel === 'li.scaffold-layout__list-item') return [card, card];
+      if (sel === 'a[href*="/jobs/view/"]') return [{ textContent: 'Operations Manager', getAttribute: () => '/jobs/view/4123456789/' }];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search/');
+  assert.equal(jobs.length, 1);
+});
+
+test('jobsFromSearchDocument falls back to links when cards are virtualised away', () => {
+  const doc = {
+    title: 'LinkedIn',
+    querySelectorAll: (sel) => (sel === 'a[href*="/jobs/view/"]'
+      ? [{ textContent: 'Senior Business Development Executive', getAttribute: () => '/jobs/view/4111222233/' }]
+      : []),
+    querySelector: () => null,
+  };
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search/');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].title, 'Senior Business Development Executive');
+  assert.equal(jobs[0].jobId, '4111222233');
+  assert.equal(jobs[0].easyApply, false);
+});
+
+test('jobsFromSearchDocument is safe on junk documents', () => {
+  assert.deepEqual(JB.jobsFromSearchDocument(null, 'https://www.linkedin.com/jobs/search/'), []);
+  assert.deepEqual(JB.jobsFromSearchDocument({}, 'https://www.linkedin.com/jobs/search/'), []);
+  assert.deepEqual(JB.jobsFromSearchDocument({
+    querySelectorAll: () => { throw new Error('bad selector'); },
+    querySelector: () => null,
+  }, 'https://www.linkedin.com/jobs/search/'), []);
+});
+
+test('jobIdFromUrl understands LinkedIn paths and Indeed query ids', () => {
+  assert.equal(JB.jobIdFromUrl('https://www.linkedin.com/jobs/view/4123456789/'), '4123456789');
+  assert.equal(JB.jobIdFromUrl('https://www.linkedin.com/jobs/view/sales-manager-at-acme-4123456789/'), '4123456789');
+  assert.equal(JB.jobIdFromUrl('https://www.indeed.com/viewjob?jk=abc123def'), 'abc123def');
+  assert.equal(JB.jobIdFromUrl('https://example.com/no-id'), '');
+});
+
+/* ---------------- a results list we have never seen before ---------------- */
+/*
+ * LinkedIn has re-skinned this list twice in three years. These fixtures carry
+ * NO legacy class names at all — only the data attributes and the visible text
+ * a real card has — because that is what broke recognition: the list was on
+ * screen, the parser knew none of its classes, and a run reported "0 postings".
+ */
+
+function fakeNewStyleCard(opts) {
+  const o = opts || {};
+  const lines = [o.title, o.company, o.location, o.state, o.easyApply ? 'Easy Apply' : ''].filter(Boolean);
+  const card = {
+    tagName: 'LI',
+    innerText: lines.join('\n'),
+    textContent: lines.join('  '),
+    getAttribute: (k) => (k === 'data-occludable-job-id' ? o.id : null),
+    closest: () => null,
+  };
+  const link = {
+    tagName: 'A',
+    innerText: o.title,
+    textContent: o.title,
+    getAttribute: () => o.href,
+    closest: () => card,
+  };
+  card.querySelector = (sel) => (sel === 'a[href*="/jobs/view/"]' ? link : null);
+  card.link = link;
+  return card;
+}
+
+function newStyleDoc(cards) {
+  return {
+    body: { scrollHeight: 2400 },
+    querySelectorAll: (sel) => {
+      if (sel === 'li[data-occludable-job-id]') return cards;
+      if (sel === 'li') return cards;
+      if (sel === 'a[href*="/jobs/view/"]') return cards.map((c) => c.link);
+      return [];
+    },
+    querySelector: () => null,
+  };
+}
+
+test('new-markup cards: title, company and location are read from the card text', () => {
+  const doc = newStyleDoc([
+    fakeNewStyleCard({
+      id: '4400111222',
+      href: '/jobs/view/4400111222/?trackingId=abc',
+      title: 'Customer Experience Manager – Community Management',
+      company: 'Big Fish Consult',
+      location: 'Dubai, United Arab Emirates (On-site)',
+      state: 'Viewed',
+      easyApply: true,
+    }),
+    fakeNewStyleCard({
+      id: '4400111333',
+      href: '/jobs/view/4400111333/',
+      title: 'Senior Business Development Executive',
+      company: 'Cahya Mata',
+      location: 'Dubai, United Arab Emirates (On-site)',
+      state: 'Applied',
+      easyApply: true,
+    }),
+  ]);
+
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search-results/?keywords=director');
+  assert.equal(jobs.length, 2, 'both postings are recognised without any known class name');
+  const [first, second] = jobs;
+  assert.equal(first.title, 'Customer Experience Manager – Community Management');
+  assert.equal(first.company, 'Big Fish Consult');
+  assert.equal(first.location, 'Dubai, United Arab Emirates (On-site)');
+  assert.equal(first.url, 'https://www.linkedin.com/jobs/view/4400111222/');
+  assert.equal(first.easyApply, true);
+  assert.equal(first.applied, false);
+  assert.equal(second.applied, true, 'the "Applied" state line is read');
+});
+
+test('fully unknown markup still yields postings from the /jobs/view/ links', () => {
+  const doc = {
+    body: { scrollHeight: 900 },
+    querySelectorAll: (sel) => {
+      if (sel === 'a[href*="/jobs/view/"]') {
+        return [
+          fakeNewStyleCard({
+            id: '4400222333',
+            href: '/jobs/view/4400222333/',
+            title: 'Account Manager',
+            company: 'Four Agency Worldwide',
+            location: 'Dubai, United Arab Emirates (Hybrid)',
+          }).link,
+          fakeNewStyleCard({
+            id: '4400222444',
+            href: '/jobs/view/4400222444/',
+            title: 'Automotive Service Manager',
+            company: 'AlKhoory Group',
+            location: 'Dubai, United Arab Emirates (On-site)',
+          }).link,
+        ];
+      }
+      return [];
+    },
+    querySelector: () => null,
+  };
+
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search-results/');
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].title, 'Account Manager');
+  assert.equal(jobs[0].company, 'Four Agency Worldwide');
+  assert.equal(jobs[0].location, 'Dubai, United Arab Emirates (Hybrid)');
+});
+
+test('a posting named "Applied …" is not treated as already applied', () => {
+  const doc = newStyleDoc([
+    fakeNewStyleCard({
+      id: '4400333444',
+      href: '/jobs/view/4400333444/',
+      title: 'Applied Robotics Manager',
+      company: 'Acme Robotics',
+      location: 'Dubai, United Arab Emirates (On-site)',
+    }),
+  ]);
+  const [job] = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search-results/');
+  assert.equal(job.title, 'Applied Robotics Manager');
+  assert.equal(job.applied, false, 'the word "applied" inside a title is not a state');
+});
+
+test('searchProbe reports what the page held, so "0 postings" is explainable', () => {
+  const doc = newStyleDoc([
+    fakeNewStyleCard({ id: '1', href: '/jobs/view/4400000001/', title: 'A', company: 'B', location: 'Dubai, UAE (On-site)' }),
+    fakeNewStyleCard({ id: '2', href: '/jobs/view/4400000002/', title: 'C', company: 'D', location: 'Dubai, UAE (On-site)' }),
+  ]);
+  const probe = JB.searchProbe(doc);
+  assert.equal(probe.jobLinks, 2);
+  assert.equal(probe.cardContainers, 2);
+  assert.equal(probe.listItems, 2);
+  assert.equal(probe.scrollHeight, 2400);
+
+  const empty = JB.searchProbe({ body: { scrollHeight: 120 }, querySelectorAll: () => [], querySelector: () => null });
+  assert.deepEqual(
+    { jobLinks: empty.jobLinks, cardContainers: empty.cardContainers, listItems: empty.listItems },
+    { jobLinks: 0, cardContainers: 0, listItems: 0 }
+  );
+});
+
+/* --------------------- can a script enter that page at all? ---------------- */
+
+test('isScriptableUrl rejects only the tabs no content script can enter', () => {
+  assert.equal(JB.isScriptableUrl('https://www.linkedin.com/jobs/search-results/'), true);
+  assert.equal(JB.isScriptableUrl('http://127.0.0.1:8751/demo/demo-form.html'), true);
+  assert.equal(JB.isScriptableUrl('http://127.0.0.1:8751/demo/fixtures/apply/sample.pdf'), false, 'PDF');
+  assert.equal(JB.isScriptableUrl('https://example.com/files/Job-Description.PDF?x=1'), false, 'PDF, any case');
+  assert.equal(JB.isScriptableUrl('https://chromewebstore.google.com/detail/abc'), false, 'add-on store');
+  assert.equal(JB.isScriptableUrl('https://addons.opera.com/extensions/'), false, 'Opera add-ons');
+  assert.equal(JB.isScriptableUrl('chrome-extension://abc/popup.html'), false, 'extension page');
+  assert.equal(JB.isScriptableUrl('about:blank'), false);
+  assert.equal(JB.isScriptableUrl(''), false);
+  assert.equal(JB.isScriptableUrl(null), false);
+  /* An ordinary page that merely mentions the store is still scriptable. */
+  assert.equal(JB.isScriptableUrl('https://www.google.com/search?q=chrome+webstore'), true);
+});
+
+/* --------------- one posting, one identity — never a saved list ------------ */
+
+test('a results page is never an "openable job page"', () => {
+  const results = 'https://www.linkedin.com/jobs/search-results/?currentJobId=4476099222&eBP=CwEAAAG';
+  assert.equal(JB.isSearchResults(results), true);
+  assert.equal(JB.isOpenableJobPage(results), false, 'reopening it only shows stale filters / "No results found"');
+
+  assert.equal(JB.isOpenableJobPage('https://www.linkedin.com/jobs/view/4481531152/?companyName=Digify'), true);
+  assert.equal(JB.isOpenableJobPage('https://jobs.lever.co/acme/abc/apply'), true);
+  /* A saved job on the employer\'s own careers page has no board adapter but is
+   * still one posting, so it stays openable. */
+  assert.equal(JB.isOpenableJobPage('https://careers.example.com/jobs/regional-manager'), true);
+  assert.equal(JB.isOpenableJobPage('http://127.0.0.1:8751/demo/fixtures/apply/sample.pdf'), false, 'PDF');
+});
+
+test('jobUrlKey collapses LinkedIn tracking params but keeps Indeed\'s identity', () => {
+  const bare = 'https://www.linkedin.com/jobs/view/4481531152/';
+  const tracked = 'https://www.linkedin.com/jobs/view/4481531152/?companyName=Digify&trackingId=48Z%2FIzqv&applicantTrackingSystemName=Workable';
+  assert.equal(JB.jobUrlKey(bare), JB.jobUrlKey(tracked), 'same posting, one key');
+  assert.equal(JB.jobUrlKey(tracked), 'https://www.linkedin.com/jobs/view/4481531152');
+  assert.notEqual(JB.jobUrlKey('https://www.linkedin.com/jobs/view/111/'), JB.jobUrlKey('https://www.linkedin.com/jobs/view/222/'));
+
+  /* Indeed has no job path: the ?jk= query IS the posting. */
+  assert.equal(JB.jobUrlKey('https://www.indeed.com/viewjob?jk=abc123'), 'https://www.indeed.com/viewjob?jk=abc123');
+  assert.notEqual(JB.jobUrlKey('https://www.indeed.com/viewjob?jk=abc123'), JB.jobUrlKey('https://www.indeed.com/viewjob?jk=def456'));
+  assert.equal(JB.jobUrlKey(''), '');
 });

@@ -143,6 +143,35 @@ async function main() {
     check('dashboard rendered content', shell.hasView === true, shell);
     check('bridge chip reported', /bridge/.test(shell.bridge), shell.bridge);
 
+    /*
+     * "Start auto-applying" must answer with more than a count. Feed the
+     * renderer a real-shaped run result and require one row per tab, with the
+     * reason each one produced.
+     */
+    const report = await evalJs(`(() => {
+      renderCommand(null);
+      const emptyHidden = document.getElementById('auto-report').hidden;
+      renderCommand({ pending: null, result: { id: 'x', at: Date.now(), ok: true, result: {
+        ran: 2, failed: 1, jobsSaved: 1,
+        openedTabs: [{ ok: true, url: 'https://www.linkedin.com/jobs/view/1/' }],
+        results: [
+          { ok: false, title: 'Dubizzle posting', url: 'https://dubai.dubizzle.com/1', reason: 'the extension could not inject into that tab — Cannot access contents of the tab' },
+          { ok: true, title: 'LinkedIn job', filled: 5, aiAnswered: 1, stopReason: 'already applied — nothing to do' }
+        ],
+        skipped: [{ title: 'PDF', reason: 'sample.pdf cannot be scripted' }],
+        search: { cards: 0, tabs: [{ cards: 0 }], matched: [], skipped: [],
+          errors: [{ url: 'https://www.linkedin.com/jobs/search-results/', error: '6 job link(s) were on this page, but none could be read as a posting' }] }
+      } } });
+      const box = document.getElementById('auto-report');
+      return { emptyHidden, visible: !box.hidden, lines: box.querySelectorAll('.run-line').length, text: box.innerText };
+    })()`);
+    check('the run report is hidden until a run exists', report.emptyHidden === true, report);
+    check('a run renders a row per tab', report.visible === true && report.lines >= 3, report && { lines: report.lines });
+    check('a failed tab is shown with the browser reason', /could not inject/.test(report.text), report.text.slice(0, 300));
+    check('an unreadable results page is named', /job link\(s\) were on this page|none could be read/.test(report.text), report.text.slice(0, 300));
+    check('a skipped tab is labelled as skipped', /cannot be scripted/.test(report.text), report.text.slice(0, 300));
+    await evalJs('(renderCommand(null), true)');
+
     const views = await evalJs(`Array.from(document.querySelectorAll('#nav button')).map((b) => b.textContent.replace(/\\s+/g,' ').trim())`);
     console.log('\n  Views: ' + views.join(' · ') + '\n');
 
@@ -297,6 +326,99 @@ async function main() {
     check('Data view offers CV import and export', /Import CV/.test(dataView.text) && /Export CV/.test(dataView.text), dataView.text.slice(0, 300));
     check('Data view offers a full backup', /Export everything/.test(dataView.text), dataView.text.slice(0, 300));
     check('Data view lists board adapters', /linkedin/.test(dataView.text) && /workday/.test(dataView.text), dataView.text.slice(0, 400));
+
+    /* ------------------------------------------------------------------ *
+     * Phase 3: import a real PDF through the console's IPC, then verify the
+     * two consumers that matter: the AI prompt context and screen analysis.
+     * ------------------------------------------------------------------ */
+    console.log('\n  ── importing a PDF CV through the console ──\n');
+    const pdfPath = path.join(ROOT, '..', 'extension', 'tools', 'Richard_Najem_Resume.pdf');
+    if (!fs.existsSync(pdfPath)) {
+      check('PDF fixture is available', false, pdfPath);
+    } else {
+      const base64 = fs.readFileSync(pdfPath).toString('base64');
+      const imported = await evalJs(`window.consoleApi.profileImportFile(${JSON.stringify({
+        name: 'Richard_Najem_Resume.pdf',
+        type: 'application/pdf',
+        base64,
+      })})`);
+      check('PDF CV import succeeds', !!(imported && imported.ok), imported);
+      check('PDF CV yields text and a page count', !!(imported && imported.chars > 50 && imported.pages === 1), imported);
+
+      const after = await evalJs(`window.consoleApi.profile().then((r) => ({
+        name: r.profile.resumeMeta && r.profile.resumeMeta.name,
+        chars: (r.profile.resumeText || '').length,
+        hasFile: !!(r.profile.resumeFile && r.profile.resumeFile.base64),
+        emailFilled: !!(r.profile.basics && r.profile.basics.email),
+      }))`);
+      check('PDF CV is attached to the profile', after.name === 'Richard_Najem_Resume.pdf' && after.hasFile === true, after);
+      check('PDF text is stored for AI answers', after.chars > 50, after);
+
+      const classified = await evalJs(`window.bridge.classifyBatch([{ text: 'Resume / CV', x: 0, y: 0, w: 10, h: 10 }])`);
+      check('screen analysis maps a Resume row to the imported CV',
+        !!(classified && classified[0] && classified[0].fileUpload === true && (classified[0].value || '').length > 50),
+        classified && classified[0] && { kind: classified[0].kind, fileUpload: classified[0].fileUpload, chars: (classified[0].value || '').length });
+
+      /* Reload (the console does this after a UI import) and open My CV. */
+      await evalJs(`location.reload(); true`);
+      await sleep(2500);
+      await evalJs(`document.querySelectorAll('#nav button')[1].click(); true`);
+      await sleep(800);
+      const cvAfter = await evalJs(`document.getElementById('view').innerText`);
+      check('My CV shows the attached PDF', /Richard_Najem_Resume\.pdf/.test(cvAfter), cvAfter.slice(-500));
+
+      /* Screen Fill reads the same profile through the bridge. */
+      await evalJs(`window.consoleApi.openScreenFill()`);
+      let ocrPage = null;
+      const t0 = Date.now();
+      while (Date.now() - t0 < 10000 && !ocrPage) {
+        await sleep(400);
+        try {
+          const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+          ocrPage = list.find((t) => t.type === 'page' && /ocr\.html/.test(t.url));
+        } catch (_) {}
+      }
+      check('Screen Fill window opens', !!ocrPage);
+      if (ocrPage) {
+        const ocrConn = await cdpConnect(ocrPage.webSocketDebuggerUrl);
+        await ocrConn.send('Runtime.enable');
+        await ocrConn.send('Log.enable').catch(() => {});
+        const ocrProblems = [];
+        ocrConn.on('Runtime.exceptionThrown', (p) => ocrProblems.push((p.exceptionDetails && (p.exceptionDetails.exception && p.exceptionDetails.exception.description || p.exceptionDetails.text)) || 'exception'));
+        ocrConn.on('Log.entryAdded', (p) => { if (p.entry && p.entry.level === 'error') ocrProblems.push(p.entry.text); });
+        await sleep(1200);
+        await ocrConn.send('Page.enable').catch(() => {});
+        await ocrConn.send('Page.reload').catch(() => {});
+        await sleep(2500);
+        const ocr = await ocrConn.send('Runtime.evaluate', {
+          expression: `(async () => {
+            for (let i = 0; i < 40; i++) {
+              if (/Profile loaded/.test(document.getElementById('data-note').textContent)) break;
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            const data = await window.bridge.getData();
+            return {
+              note: document.getElementById('data-note').textContent,
+              basics: Object.keys(data.profile.basics || {}).length,
+              chars: (data.profile.resumeText || '').length,
+              hasFile: !!(data.profile.resumeFile && data.profile.resumeFile.base64),
+              llmModel: (document.getElementById('llm-model') || {}).value,
+              loadSettings: typeof loadSettings,
+              scripts: Array.from(document.scripts).map((s) => s.getAttribute('src')),
+              ready: document.readyState,
+              problems: ${JSON.stringify(ocrProblems)},
+            };
+          })()`,
+          awaitPromise: true,
+          returnByValue: true,
+        });
+        const info = (ocr.result && ocr.result.value) || {};
+        if (ocrProblems.length) console.error('  OCR window errors:', ocrProblems.join(' | '));
+        check('Screen Fill reports the imported profile', /Profile loaded/.test(info.note || ''), info);
+        check('Screen Fill sees the imported resume text', info.chars > 50 && info.hasFile === true, info);
+        ocrConn.close();
+      }
+    }
 
     console.log('\n════════════════════════════════════════════════════════════');
     console.log(`  Results: ${passed} passed, ${failures} failed`);

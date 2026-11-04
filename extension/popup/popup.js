@@ -357,6 +357,8 @@ function wireStaticUI() {
 
 let tabRecords = [];
 let apRunning = false;
+/* True once a run's summary is rendered; live progress must not replace it. */
+let summaryShown = false;
 
 const AP_HINTS = {
   'fill-only': 'Fills every detected field and stops. Nothing gets clicked.',
@@ -441,6 +443,7 @@ async function saveAutopilotMode() {
 
 async function runTab(tabId) {
   const mode = await saveAutopilotMode();
+  summaryShown = false;
   setTabsStatus('Running autopilot…');
   renderRunDetail(null);
   try {
@@ -456,6 +459,8 @@ async function runTab(tabId) {
 async function runAll() {
   const mode = await saveAutopilotMode();
   apRunning = true;
+  summaryShown = false;
+  setAutoBusy(true);
   setTabsStatus('Running on every job tab — one at a time…');
   renderRunDetail(null);
   try {
@@ -464,6 +469,7 @@ async function runAll() {
       payload: { mode, userInitiated: true },
     });
     apRunning = false;
+    setAutoBusy(false);
     if (!res || !res.ok) {
       setTabsStatus((res && res.error) || 'Run failed');
       return;
@@ -471,7 +477,54 @@ async function runAll() {
     describeQueue(res);
   } catch (e) {
     apRunning = false;
+    setAutoBusy(false);
     setTabsStatus('Run failed: ' + (e && e.message ? e.message : e));
+  }
+}
+
+/* The buttons that start a run are disabled while one is in flight — two starts
+ * would queue the same tabs twice. */
+function setAutoBusy(on) {
+  const start = document.getElementById('btn-start-auto');
+  if (start) {
+    start.disabled = !!on;
+    start.textContent = on ? '⚡ Applying…' : '⚡ Start auto-applying';
+  }
+  for (const id of ['btn-run-all', 'btn-scan-tabs', 'btn-preview-matches', 'btn-apply-matches']) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !!on;
+  }
+}
+
+/*
+ * One press, the whole loop: read every tab → save the job pages → open the
+ * saved job pages that aren't open → run the autopilot through them in order.
+ * The worker does the work; this only renders what it reports.
+ */
+async function startAuto() {
+  const mode = await saveAutopilotMode();
+  apRunning = true;
+  summaryShown = false;
+  setAutoBusy(true);
+  setTabsStatus('Starting — opening your search page (page 1), then working it job by job…');
+  renderRunDetail(null);
+  try {
+    const res = await extApi.runtime.sendMessage({
+      type: 'autopilot.start-run',
+      payload: { mode, userInitiated: true },
+    });
+    apRunning = false;
+    setAutoBusy(false);
+    if (!res || !res.ok) {
+      setTabsStatus((res && res.error) || 'Start failed');
+      return;
+    }
+    if (res.tabs) renderTabs(res.tabs);
+    describeQueue(res);
+  } catch (e) {
+    apRunning = false;
+    setAutoBusy(false);
+    setTabsStatus('Start failed: ' + (e && e.message ? e.message : e));
   }
 }
 
@@ -481,6 +534,7 @@ async function runAll() {
  * reason the queue recorded (and that reason is also filed in Errors).
  */
 function describeQueue(res) {
+  summaryShown = true;
   const failed = (res.results || []).filter((r) => r.ok === false);
   const skipped = res.skipped || [];
   const awaiting = (res.results || []).filter((r) => r.awaitingUser);
@@ -489,6 +543,32 @@ function describeQueue(res) {
   if (awaiting.length) bits.push(`${awaiting.length} ready for your Submit`);
   if (failed.length) bits.push(`${failed.length} could not run`);
   if (skipped.length) bits.push(`${skipped.length} skipped`);
+  // Auto-applying additionally reports what it read and opened.
+  const openedOk = (res.openedTabs || []).filter((o) => o.ok).length;
+  const openedBad = (res.openedTabs || []).filter((o) => !o.ok).length;
+  if (res.jobsSaved) bits.push(`${res.jobsSaved} job page(s) saved`);
+  /* One page, page 1: name the search the run works from, since that tab is
+   * the only page it keeps open. */
+  if (res.searchTab) {
+    bits.push(res.searchTab.created
+      ? 'search page opened at page 1'
+      : res.searchTab.navigated
+        ? 'your search page put back on page 1'
+        : res.searchTab.adopted
+          ? 'using your open search page'
+          : 'search page reused');
+  }
+  if (openedOk) {
+    /* Name the posting: "1 opened" alone does not tell the user which tab the
+     * run just added to their window. */
+    const first = (res.openedTabs || []).find((o) => o.ok);
+    const name = first ? String(first.title || first.url || '').slice(0, 90) : '';
+    bits.push(`${openedOk} posting(s) worked one at a time${openedOk === 1 && name ? ` — ${name}` : ''}`);
+  }
+  if (openedBad) bits.push(`${openedBad} could not be opened`);
+  const matches = (res.search && res.search.matched) || [];
+  if (matches.length) bits.push(`${matches.length} CV match(es)`);
+  if (res.search && !res.search.hasCv && (res.search.tabs || []).length) bits.push('no CV saved to match against');
   setTabsStatus(bits.join(' · '));
 
   /*
@@ -499,7 +579,30 @@ function describeQueue(res) {
   const why = document.getElementById('tabs-why');
   if (why) {
     if (res.ran === 0 && res.reason) {
-      why.textContent = `Nothing ran — ${res.reason}`;
+      const search = res.search || {};
+      if ((search.tabs || []).length) {
+        /* The queue is empty because nothing on the results page matched the
+         * CV — the most useful outcome to explain precisely. */
+        why.textContent = `Nothing ran — ${search.cards || 0} posting(s) were read from your results page and ` +
+          `${matches.length} matched your CV. ` +
+          (search.hasCv
+            ? 'Add keywords or lower the minimum score in Settings → Autopilot → Matched job search.'
+            : 'Save your CV in Settings → CV so postings can be matched against it.');
+      } else {
+        /* "Ran on 0 tab(s)" is usually one of two things: no job page is open
+         * anywhere this browser can see, or the job tabs live in another browser
+         * profile/window (which no extension can read). Say both, so the next
+         * click has somewhere to go. */
+        const nothingOpened = !(res.openedTabs || []).length;
+        why.textContent = `Nothing ran — ${res.reason}` + (nothingOpened
+          ? ' Open your job search in THIS window (LinkedIn → Jobs, Indeed, Bayt…) and press again — tabs in a different Opera GX profile are invisible to this copy of the extension.'
+          : '');
+      }
+      why.hidden = false;
+    } else if (res.search && (res.search.errors || []).length && !matches.length) {
+      /* The results page itself could not be read: that is the headline, not
+       * the tabs that merely had nothing to do. */
+      why.textContent = `Your results page could not be read — ${res.search.errors[0].error}`;
       why.hidden = false;
     } else if (failed.length) {
       why.textContent = `Nothing could be filled on ${failed.length} tab(s) — see the reason under each one below (also filed in Settings → Errors).`;
@@ -550,13 +653,31 @@ function renderRunDetail(res) {
     return row;
   };
 
+  addGroup('Matched to your CV', (((res.search || {}).matched) || []).map((m) => makeRow(
+    m.title || m.url || 'matched posting',
+    `${m.company ? m.company + ' · ' : ''}${m.score || 0}/100 · ${m.easyApply ? 'Easy Apply' : 'external apply'}${m.applied ? ' · already applied' : ''} · ${m.reason || ''}`,
+    'job')));
+  addGroup('Worked one at a time', (res.openedTabs || []).map((o) => makeRow(
+    o.title || o.url || 'posting',
+    o.ok
+      ? (o.reused ? 'was already open — worked in place, then closed' : 'opened in a background tab, worked, then closed')
+      : `could not open — ${o.error || 'unknown error'}`,
+    o.ok ? 'job' : 'failed')));
+  addGroup('Left unopened', (res.unopenedSavedJobs || []).map((j) => makeRow(
+    j.title || j.url || 'saved job page',
+    'over "Max matched jobs per run" (Settings → Autopilot)',
+    'skipped')));
   addGroup('Could not run', (res.results || []).filter((r) => r.ok === false)
     .map((r) => makeRow(r.title || r.host || r.url || 'tab', r.reason || r.error || 'no reason recorded', 'failed')));
   addGroup('Skipped', (res.skipped || [])
     .map((s) => makeRow(s.title || s.host || s.url || `tab ${s.tabId}`, 'skipped: ' + (s.reason || 'unknown reason'), 'skipped')));
+  addGroup('Skipped by CV', ((((res.search || {}).skipped) || []).slice(0, 10)).map((s) => makeRow(
+    s.title || s.url || 'posting',
+    `${s.score || 0}/100 · ${s.reason || 'not a match'}`,
+    'skipped')));
   addGroup('Ran', (res.results || []).filter((r) => r.ok !== false)
     .map((r) => makeRow(r.title || r.host || r.url || 'tab',
-      `${r.filled || 0} filled · ${r.aiAnswered || 0} AI${r.awaitingUser ? ' · stopped before Submit' : ''}${r.stopReason ? ' · ' + r.stopReason : ''}`, 'job')));
+      `${r.match ? `${r.match.score}/100 · ` : ''}${r.filled || 0} filled · ${r.aiAnswered || 0} AI${r.awaitingUser ? ' · stopped before Submit' : ''}${r.stopReason ? ' · ' + r.stopReason : ''}`, 'job')));
 }
 
 function describeRun(res) {
@@ -598,10 +719,166 @@ async function stopAll() {
   try {
     const res = await extApi.runtime.sendMessage({ type: 'autopilot.stop-all' });
     apRunning = false;
+    setAutoBusy(false);
     setTabsStatus(`Stopped ${res && res.stopped ? res.stopped : 0} tab(s).`);
   } catch (e) {
     setTabsStatus('Stop failed: ' + (e && e.message ? e.message : e));
   }
+}
+
+/* ------------------------- CV match on a search page ------------------------- */
+/*
+ * A LinkedIn/Indeed results page is a queue of postings, not one application.
+ * These two buttons are the entry point the user asked for: read the list,
+ * keep the postings that match the saved CV, then press Apply on each one —
+ * Easy Apply in the posting's own page, or the employer tab a normal Apply
+ * opens (the background follows it and fills + submits there).
+ *
+ * Nothing is decided here: the background does the matching and the work, and
+ * every posting it does NOT take is listed with the reason why.
+ */
+
+function setSearchStatus(text, kind) {
+  const el = document.getElementById('search-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'sub' + (kind ? ' ' + kind : '');
+}
+
+function matchRow(title, detail, kind) {
+  const row = document.createElement('div');
+  row.className = 'tab-item' + (kind ? ' ' + kind : '');
+  const main = document.createElement('div');
+  main.className = 'tab-main';
+  const t = document.createElement('div');
+  t.className = 'tab-title';
+  t.textContent = title;
+  const d = document.createElement('div');
+  d.className = 'tab-sub';
+  d.textContent = detail;
+  main.appendChild(t);
+  main.appendChild(d);
+  row.appendChild(main);
+  return row;
+}
+
+function renderMatches(plan) {
+  const box = document.getElementById('match-results');
+  if (!box) return;
+  box.textContent = '';
+  if (!plan) { box.hidden = true; return; }
+  box.hidden = false;
+
+  const matched = plan.matched || [];
+  const skipped = plan.skipped || [];
+  const bits = [`${plan.cards || 0} posting(s) read`, `${matched.length} match your CV`];
+  if ((plan.errors || []).length) bits.push(`${plan.errors.length} page error(s)`);
+  setSearchStatus(bits.join(' · '));
+
+  if (!plan.hasCv) {
+    box.appendChild(matchRow('No CV saved', 'Open Settings → CV and save your CV — postings cannot be matched without it.', 'failed'));
+    return;
+  }
+  if (!plan.cards && !(plan.errors || []).length) {
+    /* No error means the page loaded fine — it just had no list the parser
+     * could see. Say what the page actually held so the next step is obvious. */
+    const probe = ((plan.tabs || [])[0] || {}).probe || {};
+    const held = [
+      probe.jobLinks != null ? `${probe.jobLinks} job link(s)` : '',
+      probe.listItems != null ? `${probe.listItems} list item(s)` : '',
+    ].filter(Boolean).join(', ');
+    box.appendChild(matchRow('No postings found on this page',
+      (held ? `The page held ${held}. ` : '') +
+      'Scroll the results list once so every card renders, then press Preview again. If it stays empty, the site changed its markup — the counts above are in Settings → Errors.',
+      'skipped'));
+  }
+  for (const e of plan.errors || []) {
+    box.appendChild(matchRow(e.url || 'results page', e.error || 'could not be read', 'failed'));
+  }
+  if (matched.length) {
+    const head = document.createElement('div');
+    head.className = 'run-group';
+    head.textContent = `Matched (${matched.length})`;
+    box.appendChild(head);
+    for (const m of matched) {
+      box.appendChild(matchRow(
+        m.title || m.url,
+        [m.company, m.location].filter(Boolean).join(' · ') +
+          `${m.company || m.location ? ' — ' : ''}${m.score || 0}/100 · ${m.easyApply ? 'Easy Apply' : 'external apply'}${m.reason ? ' · ' + m.reason : ''}`,
+        'job'));
+    }
+  }
+  if ((plan.overflow || []).length) {
+    box.appendChild(matchRow('Over the per-run cap',
+      `${plan.overflow.length} more match(es) — raise "Max matched jobs per run" in Settings → Autopilot.`, 'skipped'));
+  }
+  if (skipped.length) {
+    const head = document.createElement('div');
+    head.className = 'run-group';
+    head.textContent = `Skipped (${skipped.length})`;
+    box.appendChild(head);
+    for (const s of skipped.slice(0, 20)) {
+      box.appendChild(matchRow(s.title || s.url, `${s.score || 0}/100 · ${s.reason || 'not a match'}`, 'skipped'));
+    }
+  }
+}
+
+async function previewMatches() {
+  if (tabId == null) return;
+  setSearchStatus('Reading this results page and matching it against your CV…');
+  const res = await extApi.runtime.sendMessage({ type: 'search.preview', payload: { tabId } }).catch(() => null);
+  if (!res || !res.ok) {
+    setSearchStatus('Could not read this page: ' + ((res && res.error) || 'no response from the background'));
+    return;
+  }
+  renderMatches(res);
+}
+
+async function applyMatches() {
+  if (tabId == null) return;
+  summaryShown = false;
+  const submit = document.getElementById('search-submit').checked;
+  const mode = submit ? 'full' : (document.getElementById('ap-mode').value || 'fill-and-step');
+  apRunning = true;
+  setAutoBusy(true);
+  renderRunDetail(null);
+  setSearchStatus(submit
+    ? 'Reading the list, matching your CV, then applying to each match — Submit included.'
+    : 'Reading the list and matching your CV — stopping before each Submit so you can review.');
+  setTabsStatus('Starting the job-search run…');
+  try {
+    const res = await extApi.runtime.sendMessage({
+      type: 'autopilot.search-run',
+      payload: { tabId, searchTabId: tabId, mode, autoSubmit: submit, userInitiated: true },
+    });
+    apRunning = false;
+    setAutoBusy(false);
+    if (!res || !res.ok) {
+      setSearchStatus('Could not start: ' + ((res && res.error) || 'unknown error'));
+      return;
+    }
+    if (res.search) renderMatches(res.search);
+    if (res.tabs) renderTabs(res.tabs);
+    describeQueue(res);
+  } catch (e) {
+    apRunning = false;
+    setAutoBusy(false);
+    setSearchStatus('Could not start: ' + (e && e.message ? e.message : e));
+  }
+}
+
+async function initSearchBlock() {
+  const block = document.getElementById('search-block');
+  if (!block) return;
+  const isSearch = !!(tabUrl && globalThis.JobBoards && JobBoards.isSearchResults(tabUrl));
+  block.hidden = !isSearch;
+  if (!isSearch) return;
+  const settings = await StorageLib.getSettings();
+  const cfg = (settings.autopilot && settings.autopilot.search) || {};
+  const submit = document.getElementById('search-submit');
+  if (submit) submit.checked = cfg.autoSubmit !== false;
+  const board = JobBoards.boardFor(tabUrl);
+  setSearchStatus(`${board.name} results page · CV matches apply with ${cfg.autoSubmit === false ? 'Submit left to you' : 'Submit'} · threshold ${cfg.minScore == null ? 50 : cfg.minScore}/100`);
 }
 
 function wireTabsView() {
@@ -616,18 +893,31 @@ function wireTabsView() {
   document.getElementById('btn-scan-tabs').addEventListener('click', scanTabs);
   document.getElementById('btn-run-all').addEventListener('click', runAll);
   document.getElementById('btn-stop-all').addEventListener('click', stopAll);
+  document.getElementById('btn-start-auto').addEventListener('click', startAuto);
+  const preview = document.getElementById('btn-preview-matches');
+  if (preview) preview.addEventListener('click', previewMatches);
+  const apply = document.getElementById('btn-apply-matches');
+  if (apply) apply.addEventListener('click', applyMatches);
 
   // Live progress + per-tab run results streamed from the background worker.
   extApi.runtime.onMessage.addListener((msg) => {
     if (!msg || !msg.type) return;
+    /* Once the run's summary is on screen it stays: a late progress line from an
+     * employer tab the external apply opened used to replace it with
+     * "step 3 …" and hide what the run actually did. */
+    if (summaryShown && /^autopilot-(progress|queue|opening)$/.test(msg.type)) return;
     if (msg.type === 'autopilot-progress') {
       const p = msg.payload || {};
       setTabsStatus(`${p.host || ''} · step ${p.stepIndex || 0} · ${p.message || ''}`);
     } else if (msg.type === 'autopilot-queue') {
       const p = msg.payload || {};
       setTabsStatus(`(${p.index}/${p.total}) ${p.title || p.url}`);
+    } else if (msg.type === 'autopilot-opening') {
+      const p = msg.payload || {};
+      setTabsStatus(`Opening the saved job page you weren't on — ${p.title || p.url}`);
     } else if (msg.type === 'autopilot-run-finished') {
       apRunning = false;
+      setAutoBusy(false);
       /*
        * The run-all response carries a per-tab breakdown that is more useful
        * than a count, and it can land after this broadcast. Only fall back to
@@ -782,6 +1072,7 @@ async function init() {
 
   const settings = await StorageLib.getSettings();
   wireToggles(settings);
+  await initSearchBlock().catch(() => {});
 
   // System pages
   if (isSystemPage(tabUrl)) {

@@ -63,6 +63,25 @@ test('tracker: cap keeps the list bounded', async () => {
   assert.ok((await St().getTracker()).length <= 500);
 });
 
+test('tracker: a submit renames the row the fill path created', async () => {
+  /* Filling an employer form logs a row named after the page heading; the
+   * submit that follows knows the real posting and must win. */
+  const url = 'https://acme.example/ats/apply?job=1';
+  await St().addTrackerEntry({ title: 'Apply for this role', url, host: 'acme.example', filled: 2 });
+  await St().addTrackerEntry({ title: 'Operations Manager', company: 'Acme', url, host: 'acme.example', authoritative: true });
+  const list = await St().getTracker();
+  assert.equal(list.length, 1, 'one application, one row');
+  assert.equal(list[0].title, 'Operations Manager');
+  assert.equal(list[0].company, 'Acme');
+});
+
+test('tracker: a non-authoritative duplicate never renames the row', async () => {
+  const url = 'https://acme.example/ats/apply?job=2';
+  await St().addTrackerEntry({ title: 'Operations Manager', url, host: 'acme.example' });
+  await St().addTrackerEntry({ title: 'Apply now', url, host: 'acme.example', filled: 4 });
+  assert.equal((await St().getTracker())[0].title, 'Operations Manager');
+});
+
 /* ------------------------------ resume ------------------------------ */
 
 test('profile: resumeText and resumeMeta round-trip', async () => {

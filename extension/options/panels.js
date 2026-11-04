@@ -12,6 +12,7 @@
   const St = globalThis.StorageLib;
   const M = globalThis.ModelLib;
   const JB = globalThis.JobBoards;
+  const Match = globalThis.MatchingLib;
   const L = globalThis.LearningLib;
   const api = globalThis.extApi;
 
@@ -205,6 +206,31 @@
     $('ap-allow').value = (boards.allow || []).join(', ');
     $('ap-block').value = (boards.block || []).join(', ');
     $('ap-board-ids').textContent = JB.BOARDS.map((b) => b.id).join(', ');
+
+    /* CV-matched job search (a results page → a queue of applications). */
+    const search = ap.search || {};
+    $('ap-search-enabled').checked = search.enabled !== false;
+    $('ap-search-submit').checked = search.autoSubmit !== false;
+    $('ap-search-min').value = search.minScore == null ? 50 : search.minScore;
+    $('ap-search-max').value = search.maxJobsPerRun == null ? 8 : search.maxJobsPerRun;
+    $('ap-search-extra').value = (search.extraKeywords || []).join(', ');
+    $('ap-search-families').value = (search.families || []).join(', ');
+    $('ap-search-family-ids').textContent = Match ? Match.describeFamilies() : '';
+
+    /* The one results page a run opens (lib/searchurl.js). */
+    $('ap-search-page').checked = search.openSearchPage !== false;
+    $('ap-search-keywords').value = search.keywords == null ? '' : search.keywords;
+    $('ap-search-location').value = search.location == null ? '' : search.location;
+    $('ap-search-geoid').value = search.geoId == null ? '' : search.geoId;
+    $('ap-search-posted').value = postedSelectValue(search.postedWithin);
+    $('ap-search-exp').value = (search.experience || []).join(',');
+    $('ap-search-easy').checked = search.easyApply !== false;
+    $('ap-search-under10').checked = search.under10Applicants !== false;
+    $('ap-search-network').checked = search.inNetwork !== false;
+    $('ap-search-newest').checked = search.newestFirst !== false;
+    $('ap-search-industries').value = (search.industries || []).join(',');
+    $('ap-search-params').value = search.extraParams || '';
+    renderSearchUrlPreview();
   }
 
   function parseList(value) {
@@ -212,6 +238,50 @@
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+  }
+
+  /* A stored alias ("24h") must still select the right option ("day"). */
+  function postedSelectValue(value) {
+    const win = SearchUrl ? SearchUrl.postedWindow(value) : '';
+    if (win === 'r3600') return 'hour';
+    if (win === 'r86400') return 'day';
+    if (win === 'r604800') return 'week';
+    if (win === 'r2592000') return 'month';
+    return 'any';
+  }
+
+  /*
+   * The Matched-job-search block, read straight off the form. Used by Save and
+   * by the URL preview, so what the preview shows is exactly what gets stored.
+   */
+  function searchFromForm(base) {
+    return Object.assign({}, base || {}, {
+      enabled: $('ap-search-enabled').checked,
+      autoSubmit: $('ap-search-submit').checked,
+      minScore: Math.max(0, Math.min(100, Number($('ap-search-min').value) || 0)),
+      maxJobsPerRun: Math.max(0, Math.min(50, Number($('ap-search-max').value) || 0)),
+      extraKeywords: parseList($('ap-search-extra').value),
+      families: parseList($('ap-search-families').value),
+      openSearchPage: $('ap-search-page').checked,
+      keywords: $('ap-search-keywords').value.trim(),
+      location: $('ap-search-location').value.trim(),
+      geoId: $('ap-search-geoid').value.trim(),
+      postedWithin: $('ap-search-posted').value,
+      experience: SearchUrl ? SearchUrl.ids($('ap-search-exp').value, 1, 6) : [],
+      easyApply: $('ap-search-easy').checked,
+      under10Applicants: $('ap-search-under10').checked,
+      inNetwork: $('ap-search-network').checked,
+      newestFirst: $('ap-search-newest').checked,
+      industries: SearchUrl ? SearchUrl.ids($('ap-search-industries').value, 1, 999999) : [],
+      extraParams: $('ap-search-params').value.trim(),
+    });
+  }
+
+  /* Show the page-1 URL a run would open, as the fields are edited. */
+  function renderSearchUrlPreview() {
+    const el = $('ap-search-url');
+    if (!el || !SearchUrl) return;
+    el.textContent = SearchUrl.build(searchFromForm());
   }
 
   /*
@@ -311,12 +381,28 @@
           allow: parseList($('ap-allow').value),
           block: parseList($('ap-block').value),
         },
+        /* Keep the exclude list and any unknown keys the user already had. */
+        search: searchFromForm((s.autopilot || {}).search),
       });
       if (s.autopilot.delayMaxMs < s.autopilot.delayMinMs) s.autopilot.delayMaxMs = s.autopilot.delayMinMs;
       await St.setSettings(s);
       settings = s;
       status('ap-status', '✓ Autopilot settings saved', 'ok');
     });
+
+    /* Live preview of the page the run opens, so a mistyped filter is visible
+     * before a run spends an application on it. */
+    const previewIds = [
+      'ap-search-page', 'ap-search-keywords', 'ap-search-location', 'ap-search-geoid',
+      'ap-search-posted', 'ap-search-exp', 'ap-search-easy', 'ap-search-under10',
+      'ap-search-network', 'ap-search-newest', 'ap-search-industries', 'ap-search-params',
+    ];
+    for (const id of previewIds) {
+      const input = $(id);
+      if (!input) continue;
+      input.addEventListener('input', renderSearchUrlPreview);
+      input.addEventListener('change', renderSearchUrlPreview);
+    }
 
     $('ap-scan').addEventListener('click', async () => {
       status('ap-status', 'Reading every open tab…');

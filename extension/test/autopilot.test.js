@@ -222,3 +222,35 @@ test('stop() marks the run as awaiting nothing but records the reason', () => {
   A.stop('user asked');
   assert.equal(A.status().stopReason, 'user asked');
 });
+
+test('LinkedIn Easy Apply buttons classify as next / submit with the board hints', () => {
+  const A = loadAutopilot();
+  const hints = JB().hintsFor('https://www.linkedin.com/jobs/view/4012345678/');
+  /* The modal's forward buttons say Next / Review, and only the review step
+   * holds the real Submit. A regression here would click Submit early. */
+  assert.equal(A.classifyControl(fakeEl({ text: 'Next', attrs: { 'aria-label': 'Continue to next step' } }), hints), 'next');
+  assert.equal(A.classifyControl(fakeEl({ text: 'Review', attrs: { 'aria-label': 'Review your application' } }), hints), 'next');
+  assert.equal(A.classifyControl(fakeEl({ text: 'Submit application', attrs: { 'aria-label': 'Submit application' } }), hints), 'submit');
+});
+
+test('start() refuses a results page and points at the search driver', async () => {
+  const A = loadAutopilot();
+  globalThis.location = {
+    href: 'https://www.linkedin.com/jobs/search/?keywords=operations',
+    hostname: 'www.linkedin.com',
+  };
+  const res = await A.start({ force: true });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /results list/);
+  assert.equal(res.phase, 'refused');
+});
+
+test('collectJobs returns a stable shape even when nothing is on the page', () => {
+  const A = loadAutopilot();
+  const res = A.collectJobs();
+  assert.equal(res.ok, true);
+  assert.ok(Array.isArray(res.cards));
+  assert.equal(res.count, 0);
+  assert.equal(typeof res.url, 'string');
+  assert.equal(typeof res.searchPage, 'boolean');
+});

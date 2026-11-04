@@ -28,3 +28,8 @@ logs/
 Thumbs.db
 .DS_Store
 .vscode/
+
+# local harnesses (never versioned)
+tmp/
+**/tmp/
+.cloud-attachments/

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Operations Manager jobs | LinkedIn</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f4f2ee; }
+    .scaffold-layout__list { list-style: none; padding: 12px; margin: 0; max-width: 520px; }
+    .scaffold-layout__list-item { background: #fff; border: 1px solid #e0dfdc; margin-bottom: 8px; }
+    .job-card-container { padding: 12px; }
+    .job-card-container__link { font-weight: 600; color: #0a66c2; text-decoration: none; }
+    .job-card-container__primary-description { margin-top: 4px; }
+    .job-card-container__metadata-item { color: #666; font-size: 13px; }
+    .job-card-container__footer-job-state,
+    .job-card-container__apply-method { display: inline-block; font-size: 12px; color: #057642; margin-top: 6px; margin-right: 10px; }
+  </style>
+</head>
+<body>
+  <!-- Mirrors the LinkedIn results list markup the extension reads:
+       card -> title/link (job id), company, location, Easy Apply / Applied badges. -->
+  <ul class="scaffold-layout__list">
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4123456789">
+        <a class="job-card-container__link" href="/jobs/view/4123456789/?eBP=CwEAAAG&trk=flagship">
+          <strong class="job-card-list__title">B2B Sales Manager</strong>
+        </a>
+        <div class="job-card-container__primary-description">Haier</div>
+        <div class="job-card-container__metadata-item">Dubai, United Arab Emirates (On-site)</div>
+        <div class="job-card-container__footer-job-state">Be an early applicant</div>
+        <div class="job-card-container__apply-method">Easy Apply</div>
+      </div>
+    </li>
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4111222233">
+        <a class="job-card-container__link" href="/jobs/view/4111222233/">
+          <strong class="job-card-list__title">Operations Manager</strong>
+        </a>
+        <div class="job-card-container__primary-description">WhiteCrow Research</div>
+        <div class="job-card-container__metadata-item">Dubai, United Arab Emirates (On-site)</div>
+        <div class="job-card-container__footer-job-state">Viewed</div>
+      </div>
+    </li>
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4111000001">
+        <a class="job-card-container__link" href="/jobs/view/4111000001/">
+          <strong class="job-card-list__title">Automotive Service Manager</strong>
+        </a>
+        <div class="job-card-container__primary-description">AlKhoory Group</div>
+        <div class="job-card-container__metadata-item">Dubai, United Arab Emirates (On-site)</div>
+        <div class="job-card-container__footer-job-state">Be an early applicant</div>
+        <div class="job-card-container__apply-method">Easy Apply</div>
+      </div>
+    </li>
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4111000002">
+        <a class="job-card-container__link" href="/jobs/view/4111000002/">
+          <strong class="job-card-list__title">Senior Accountant</strong>
+        </a>
+        <div class="job-card-container__primary-description">Four Agency Worldwide</div>
+        <div class="job-card-container__metadata-item">Dubai, United Arab Emirates (Hybrid)</div>
+      </div>
+    </li>
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4111000003">
+        <a class="job-card-container__link" href="/jobs/view/4111000003/">
+          <strong class="job-card-list__title">Operations Intern</strong>
+        </a>
+        <div class="job-card-container__primary-description">Gozilla</div>
+        <div class="job-card-container__metadata-item">Beirut, Lebanon (Hybrid)</div>
+        <div class="job-card-container__apply-method">Easy Apply</div>
+      </div>
+    </li>
+    <li class="scaffold-layout__list-item">
+      <div class="job-card-container" data-job-id="4111000004">
+        <a class="job-card-container__link" href="/jobs/view/4111000004/">
+          <strong class="job-card-list__title">Customer Experience Coordinator</strong>
+        </a>
+        <div class="job-card-container__primary-description">Big Fish Consult</div>
+        <div class="job-card-container__metadata-item">Dubai, United Arab Emirates (On-site)</div>
+        <div class="job-card-container__footer-job-state">Viewed</div>
+        <div class="job-card-container__apply-method">Easy Apply</div>
+      </div>
+    </li>
+  </ul>
+
+  <script>
+    window.__resultsReady = true;
+  </script>
+</body>
+</html>

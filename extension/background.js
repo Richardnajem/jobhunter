@@ -15,6 +15,8 @@ importScripts(
   'lib/devreload.js',
   'lib/models.js',
   'lib/jobboards.js',
+  'lib/matching.js',
+  'lib/searchurl.js',
   'lib/learning.js',
   'lib/credentials.js'
 );
@@ -26,6 +28,16 @@ const LLM_TIMEOUT_MS = 120000;
  * all-tabs scan, every data-passthrough handler) threw a ReferenceError that
  * the callers swallowed. */
 const St = globalThis.StorageLib;
+
+/* CV ↔ posting matching (lib/matching.js, imported above). Used by the
+ * job-search driver: a results page becomes a queue of postings that are
+ * ranked by how well their title/description fits the saved CV. */
+const Matcher = globalThis.MatchingLib;
+
+/* The one results page a search run opens (lib/searchurl.js, imported above).
+ * Building it here keeps the tab the run opens identical to the filters shown
+ * in Settings → Autopilot → Matched job search. */
+const SearchUrl = globalThis.SearchUrl;
 
 /* Credential vault (lib/credentials.js, imported above). Secrets are handled
  * only in this trusted context — see the vault.* handlers below. */
@@ -333,12 +345,37 @@ async function llmTest(payload) {
 
 const SYSTEM_URL_RE = /^(chrome|edge|opera|brave|vivaldi|about|devtools|view-source|moz-extension|chrome-extension|edge-extension|opera-extension|data|file):/i;
 
+/* Browser chrome that is served over https instead of a scheme: Opera GX's game
+ * corner and its speed dial are open tabs you can click, but there is no job
+ * there and the extension has nothing to do with them. */
+const BROWSER_SURFACE_RE = /^(?:[a-z0-9-]+\.)?(gxcorner\.games|gx\.games)$|^(?:start|speed-dial|speedial)\.(?:opera|gx)\.com$/i;
+
 /* Live breadcrumb per tab (service-worker lifetime only — the durable record is
  * the tabRuns store) so the popup can show "where is it right now". */
 const lastProgress = new Map();
 
 function isSystemUrl(url) {
-  return !url || SYSTEM_URL_RE.test(url);
+  if (!url) return true;
+  if (SYSTEM_URL_RE.test(url)) return true;
+  try {
+    return BROWSER_SURFACE_RE.test(new URL(url).hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+/*
+ * Pages a content script can never be injected into, even with <all_urls>.
+ *
+ * A PDF and a browser add-on store are ordinary https tabs, so they used to
+ * enter the run queue and then fail injection — which showed up as a wall of
+ * "could not run" with no way to tell them from a real problem. They are skips
+ * with a reason instead. (The URL rules live in lib/jobboards.js so they can be
+ * unit-tested without a browser.)
+ */
+function isScriptableUrl(url) {
+  if (!url || isSystemUrl(url)) return false;
+  return JobBoards.isScriptableUrl(url);
 }
 
 /*
@@ -360,6 +397,23 @@ async function ensureContentInTab(tabId) {
   }
 
   let lastError = '';
+
+  /*
+   * A discarded tab has no renderer, so executeScript and sendMessage both fail
+   * with "Cannot access contents of the tab". The user did nothing wrong — the
+   * browser unloaded a background tab to save memory. Reload it once (there is
+   * no page state left to lose) and carry on.
+   */
+  try {
+    const tab = await extApi.tabs.get(tabId);
+    if (tab && (tab.discarded || tab.status === 'unloaded')) {
+      await extApi.tabs.reload(tabId);
+      await waitForTabReady(tabId, 20000);
+    }
+  } catch (_) {
+    /* Not fatal: the injection attempt below reports the real error. */
+  }
+
   const attempt = async (label, fn) => {
     try {
       await fn();
@@ -392,28 +446,76 @@ async function ensureContentInTab(tabId) {
   }
 }
 
+/*
+ * Turn a Chrome injection error into the one sentence that tells the user what
+ * to do about it. "Cannot access contents of the tab" is thrown for a private
+ * window, a page the browser protects, and a tab that has just been discarded —
+ * three different fixes behind one message.
+ */
+function injectionAdvice(error) {
+  const msg = String(error || '');
+  if (/cannot access contents|missing host permission|must request permission/i.test(msg)) {
+    return ' — a private/incognito window or a browser-protected page cannot be scripted; open the posting in a normal window and run it there';
+  }
+  if (/no tab with id|frame.*removed|was closed/i.test(msg)) {
+    return ' — that tab was closed while the run was queued';
+  }
+  if (/cannot be scripted|chrome-extension:|chrome:\/\/|opera:\/\//i.test(msg)) {
+    return ' — this page cannot be scripted at all (a PDF, a store page or a browser page)';
+  }
+  return '';
+}
+
 /* Is this tab a candidate for scanning/applying, and why not if it isn't. */
+/*
+ * Is this tab a candidate for scanning/applying — and if not, *why*. `kind` is
+ * what the caller keys on: a tab that simply isn't a job page is a skip, not an
+ * error, while a blocked/not-allowed site is a decision worth surfacing. The
+ * old code guessed this from the wording of `reason`, so the advice to "add the
+ * site to the allow list" inside the generic message made every unrelated tab
+ * (Opera GX's own game corner, mail, YouTube) file an error.
+ */
 function tabEligibility(tab, settings) {
   const url = (tab && tab.url) || '';
   const board = url && !isSystemUrl(url) ? JobBoards.boardFor(url) : JobBoards.GENERIC;
-  if (isSystemUrl(url)) return { ok: false, reason: 'browser/system page — extensions cannot run there', board: board.id };
+  if (isSystemUrl(url)) return { ok: false, kind: 'system', reason: 'browser/system page — extensions cannot run there', board: board.id };
+  if (!isScriptableUrl(url)) {
+    return {
+      ok: false,
+      kind: 'not-scriptable',
+      board: board.id,
+      reason: `${JobBoards.normalizeHost(url) || 'this page'} cannot be scripted (a PDF, or the browser's add-on store) — open the posting itself and press Run there`,
+    };
+  }
   const host = JobBoards.normalizeHost(url);
   const blocked = (settings.blockedSites || []).some((b) => {
     const blk = String(b).trim().toLowerCase();
     return blk && (host === blk || host.endsWith('.' + blk) || host.includes(blk));
   });
-  if (blocked) return { ok: false, reason: `${host} is on the block list — allow it again from the popup to run here`, board: board.id };
+  if (blocked) return { ok: false, kind: 'blocked', reason: `${host} is on the block list — allow it again from the popup to run here`, board: board.id };
   const allowed = JobBoards.applyAllowed(settings.autopilot || {}, board.id);
-  if (!allowed.ok) return { ok: false, reason: allowed.reason, board: board.id };
+  if (!allowed.ok) return { ok: false, kind: 'not-allowed', reason: allowed.reason, board: board.id };
+  /* A results list is a queue of postings, never one application. Autopilot on
+   * it only ever ended in "no Apply control found"; the search driver reads the
+   * list instead and opens each CV match as its own page. */
+  if (JobBoards.isSearchResults(url)) {
+    return {
+      ok: false,
+      kind: 'search-page',
+      board: board.id,
+      reason: `${board.name} results page — use "Apply to matching jobs" in the popup: it reads this list and opens each CV match as its own page`,
+    };
+  }
   const jobish = JobBoards.isJobBoard(url) || JobBoards.isJobListing(url) || JobBoards.isApplicationUrl(url);
   if (!jobish) {
     return {
       ok: false,
+      kind: 'not-a-job-page',
       board: board.id,
       reason: `not recognized as a job page (${host || 'this site'}) — open the application form and use "Run on this tab", or add the site to the allow list in Settings → Autopilot`,
     };
   }
-  return { ok: true, reason: '', board: board.id };
+  return { ok: true, kind: 'ok', reason: '', board: board.id };
 }
 
 async function webTabs(onlyActiveWindow) {
@@ -455,6 +557,9 @@ async function scanAllTabs(opts) {
       error: '',
     };
     if (o.onlyJobPages && !eligibility.ok) { out.push(record); continue; }
+    /* A PDF or a store page is listed (so the user sees the tab) but never
+     * injected: nothing can enter it, and an injection error is not news. */
+    if (!isScriptableUrl(url)) { out.push(record); continue; }
 
     const injection = await ensureContentInTab(tab.id);
     if (!injection.ok) {
@@ -467,7 +572,9 @@ async function scanAllTabs(opts) {
     } catch (e) {
       record.error = e && e.message ? e.message : String(e);
     }
-    if (JobBoards.isJobBoard(url) || JobBoards.isApplicationUrl(url)) {
+    /* A results page is not a job record: its detail pane is whatever card the
+     * user happens to have selected. The search driver saves the real matches. */
+    if ((JobBoards.isJobBoard(url) || JobBoards.isApplicationUrl(url)) && !JobBoards.isSearchResults(url)) {
       try {
         const res = await extApi.tabs.sendMessage(tab.id, { type: 'capture-job' });
         if (res && res.ok && res.job) {
@@ -543,18 +650,25 @@ async function runAutopilotOnTabs(opts) {
       title: String(tab.title || '').slice(0, 300),
       host: JobBoards.normalizeHost(tab.url),
       board: eligibility.board,
+      kind: eligibility.kind || '',
       reason,
     };
     if (eligibility.ok) eligible.push({ tab, board: eligibility.board });
     else skipped.push(record);
   }
 
-  const selectable = wanted ? eligible.filter((e) => wanted.has(e.tab.id)) : eligible;
+  const base = wanted ? eligible.filter((e) => wanted.has(e.tab.id)) : eligible;
+  /* CV matches are opened last (new tabs), so without this they would fall off
+   * the per-run cap behind every other open job tab. Priority tabs go first. */
+  const priority = new Set((o.priorityTabIds || []).map(Number));
+  const selectable = priority.size
+    ? base.slice().sort((a, b) => (priority.has(b.tab.id) ? 1 : 0) - (priority.has(a.tab.id) ? 1 : 0))
+    : base;
   if (wanted) {
     // A tab the caller asked for that isn't eligible still gets an answer.
     for (const id of wanted) {
       if (!selectable.some((e) => e.tab.id === id) && !skipped.some((s) => s.tabId === id)) {
-        skipped.push({ tabId: id, url: '', title: '', host: '', board: 'generic', reason: 'tab is gone or is a browser system page' });
+        skipped.push({ tabId: id, url: '', title: '', host: '', board: 'generic', kind: 'system', reason: 'tab is gone or is a browser system page' });
       }
     }
   }
@@ -562,17 +676,20 @@ async function runAutopilotOnTabs(opts) {
   const cap = Math.max(1, Number(o.maxTabs || ap.maxTabsPerRun || 10));
   const overflow = selectable.slice(cap).map((e) => ({
     tabId: e.tab.id, url: e.tab.url || '', title: String(e.tab.title || '').slice(0, 300),
-    host: JobBoards.normalizeHost(e.tab.url), board: e.board,
+    host: JobBoards.normalizeHost(e.tab.url), board: e.board, kind: 'over-cap',
     reason: `over the per-run cap of ${cap} tabs (Settings → Autopilot)`,
   }));
   skipped.push(...overflow);
 
   const queue = selectable.slice(0, cap).map((e) => e.tab);
   const results = [];
-  /* Only the "this really is a job page" refusals are worth an error entry;
-   * filing one per unrelated tab would drown the Errors tab. */
+  /* Only deliberate refusals are worth an error entry: a blocked site or one
+   * the user hasn't allowed. A tab that just isn't a job page (mail, news, the
+   * browser's own panels) is a skip and must not drown the Errors tab. */
   for (const s of skipped) {
-    if (/block list|allow list/.test(s.reason)) await fileQueueError(s.url, s.reason, 'tab skipped by the run-all queue');
+    if (s.kind === 'blocked' || s.kind === 'not-allowed') {
+      await fileQueueError(s.url, s.reason, 'tab skipped by the run-all queue');
+    }
   }
 
   for (let i = 0; i < queue.length; i++) {
@@ -585,7 +702,7 @@ async function runAutopilotOnTabs(opts) {
     const injection = await ensureContentInTab(tab.id);
     if (!injection.ok) {
       /* Name the real Chrome error — "could not inject" alone is unactionable. */
-      const message = `the extension could not inject into that tab — ${injection.error}`;
+      const message = `the extension could not inject into that tab — ${injection.error}${injectionAdvice(injection.error)}`;
       results.push({
         tabId: tab.id, url: tab.url, title: tab.title, board: eligibility.board,
         host: JobBoards.normalizeHost(tab.url), ok: false, phase: 'inject', error: message, reason: message,
@@ -597,6 +714,9 @@ async function runAutopilotOnTabs(opts) {
       });
       continue;
     }
+    /* Snapshot the tabs that exist now, so the `apply.external` handoff can
+     * tell the application tab this run opens from any other tab. */
+    await noteRunStart(tab.id);
     let res;
     try {
       res = await extApi.tabs.sendMessage(tab.id, {
@@ -669,8 +789,744 @@ async function runAutopilotOnTabs(opts) {
     await fileQueueError('', summary.reason, breakdown ? `tabs skipped:\n${breakdown}` : 'no web tabs were found');
   }
 
-  broadcast({ type: 'autopilot-run-finished', payload: summary });
+  if (!o.quietFinish) broadcast({ type: 'autopilot-run-finished', payload: summary });
   return summary;
+}
+
+/* ========================= one-click auto-applying ========================= */
+/*
+ * "Start auto-applying" is the whole loop in one press:
+ *   1. read every open tab (the same pass as "Read all tabs", which is also
+ *      what saves the job pages it recognises),
+ *   2. open the saved job pages that aren't open yet (bounded, see
+ *      settings.autopilot.maxOpenPerRun),
+ *   3. run the autopilot queue over every eligible job tab, one at a time.
+ *
+ * Every existing boundary still holds: the block/allow lists, the per-run tab
+ * cap, and the page-side submit gate (mode `fill-and-step` stops before Submit).
+ * This only removes the manual steps between "my job tabs are somewhere" and
+ * "they get filled".
+ */
+
+/** URL identity for "is this already open?" — case, hash and trailing slash safe. */
+/* Tab/job identity: canonical per board, so tracking params and a trailing
+ * slash cannot make one posting look like two tabs. */
+function tabUrlKey(url) {
+  return JobBoards.jobUrlKey(url);
+}
+
+async function waitForTabReady(tabId, timeoutMs) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    let tab = null;
+    try {
+      tab = await extApi.tabs.get(tabId);
+    } catch (e) {
+      return { ok: false, error: 'the tab was closed before it finished loading' };
+    }
+    if (tab && tab.status === 'complete') return { ok: true, tab };
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return { ok: false, error: `the page did not finish loading in ${Math.round(timeoutMs / 1000)}s` };
+}
+
+async function openMissingJobTabs(jobs, cap) {
+  const open = new Set((await webTabs(false)).map((t) => tabUrlKey(t.url)));
+  const queue = [];
+  for (const job of jobs) {
+    const url = String((job && job.url) || '');
+    const key = tabUrlKey(url);
+    if (!key || open.has(key)) continue;
+    open.add(key); // never open the same page twice within one pass
+    queue.push(job);
+  }
+
+  const opened = [];
+  for (const job of queue.slice(0, cap)) {
+    broadcast({ type: 'autopilot-opening', payload: { url: job.url, title: job.title || job.url } });
+    try {
+      const tab = await extApi.tabs.create({ url: job.url, active: false });
+      const ready = await waitForTabReady(tab.id, 25000);
+      opened.push({ tabId: tab.id, url: job.url, title: job.title || '', ok: !!ready.ok, error: ready.error || '' });
+      if (!ready.ok) {
+        await fileQueueError(job.url, `opened this saved job page but it never finished loading — ${ready.error}`, 'auto-apply: open saved job page');
+      }
+    } catch (e) {
+      const error = (e && e.message) || String(e);
+      opened.push({ tabId: null, url: job.url, title: job.title || '', ok: false, error });
+      await fileQueueError(job.url, `could not open this saved job page — ${error}`, 'auto-apply: tabs.create failed');
+    }
+  }
+  return { opened, unopened: queue.slice(cap).map((j) => ({ url: j.url, title: j.title || '' })) };
+}
+
+async function closeTab(tabId) {
+  try {
+    await extApi.tabs.remove(tabId);
+  } catch (_) {
+    /* Already closed by the site or the user — nothing to undo. */
+  }
+}
+
+/*
+ * The ONE results page a search run works from.
+ *
+ * "Search properly" means using the search the user already has, not replacing
+ * it. An open results page (LinkedIn, Indeed, Bayt…) is ADOPTED as it is — its
+ * own filters are kept, including the chips (industries, job type, saved
+ * toggles) that only that site's UI can express — and only its page offset is
+ * reset so the run starts on page 1. Settings → Autopilot builds the page only
+ * when no results page is open, so a run still works from a cold start.
+ *
+ * Exactly one tab is ever created: a run can never leave the three LinkedIn
+ * pages it used to.
+ */
+async function ensureSearchTab(settings, o) {
+  const opts = o || {};
+  const configured = SearchUrl.build(searchConfig(settings));
+  if (!configured) return { ok: false, url: '', error: 'the search page URL is empty — set the keywords in Settings → Autopilot' };
+  const wantHost = SearchUrl.host(configured);
+
+  let tabs = [];
+  try {
+    tabs = await webTabs(false);
+  } catch (_) {
+    tabs = [];
+  }
+  /* Any results list counts as the page to work from; the tab the popup was
+   * opened on wins, then one on the configured site, then the first one. */
+  const results = tabs.filter((t) => t && t.id != null && JobBoards.isSearchResults(t.url));
+  const rank = (t) => {
+    if (opts.searchTabId != null && t.id === Number(opts.searchTabId)) return 0;
+    if (SearchUrl.host(t.url) === wantHost) return 1;
+    return 2;
+  };
+  const pick = results.slice().sort((a, b) => rank(a) - rank(b))[0] || null;
+  const board = pick ? JobBoards.boardFor(pick.url).id : JobBoards.boardFor(configured).id;
+
+  if (pick && SearchUrl.isPageOne(pick.url)) {
+    /* The list the user is looking at, on its first page: use it untouched —
+     * filters, chips, sort order and all. */
+    return {
+      ok: true, tabId: pick.id, url: pick.url, created: false, navigated: false,
+      adopted: true, board,
+    };
+  }
+
+  if (pick) {
+    /* Same list, deeper page: drop the page offset (and its tracking/selection
+     * params) so the run starts at the top of those same results. */
+    const target = SearchUrl.pageOne(pick.url) || configured;
+    try {
+      await extApi.tabs.update(pick.id, { url: target });
+      const loaded = await waitForTabReady(pick.id, 30000);
+      if (!loaded.ok) {
+        const error = `the search page never finished loading — ${loaded.error}`;
+        await fileQueueError(target, error, 'auto-apply: put the open search page back on page 1');
+        return { ok: false, tabId: pick.id, url: target, created: false, navigated: true, adopted: true, board, error };
+      }
+      return { ok: true, tabId: pick.id, url: target, created: false, navigated: true, adopted: true, board };
+    } catch (_) {
+      /* The tab went away between the two calls — fall through and open one. */
+    }
+  }
+
+  try {
+    const tab = await extApi.tabs.create({ url: configured, active: false });
+    const loaded = await waitForTabReady(tab.id, 30000);
+    if (!loaded.ok) {
+      const error = `the search page never finished loading — ${loaded.error}`;
+      await fileQueueError(configured, error, 'auto-apply: open the search page');
+      return { ok: false, tabId: tab.id, url: configured, created: true, navigated: false, adopted: false, board, error };
+    }
+    return { ok: true, tabId: tab.id, url: configured, created: true, navigated: false, adopted: false, board };
+  } catch (e) {
+    const error = `could not open the search page — ${(e && e.message) || e}`;
+    await fileQueueError(configured, error, 'auto-apply: tabs.create failed');
+    return { ok: false, url: configured, created: false, navigated: false, adopted: false, board, error };
+  }
+}
+
+/*
+ * Job by job: one posting tab at a time.
+ *
+ * Each match is opened in its own tab, driven by the normal autopilot and then
+ * closed again before the next one starts — so the window has the search page
+ * plus at most the posting being worked on, never a pile of tabs. A posting
+ * that stopped for the user's own Submit is kept open: their review is in it,
+ * and closing it would throw that review away. Every failure is recorded in the
+ * run history with its URL before the tab is closed.
+ */
+async function runPostingsSequentially(settings, matches, mode) {
+  const cfg = searchConfig(settings);
+  const all = Array.isArray(matches) ? matches : [];
+  const cap = Math.max(0, Math.min(cfg.maxJobsPerRun, all.length));
+  const queue = all.slice(0, cap);
+  const opened = [];
+  const results = [];
+  let autoEnabled = false;
+
+  for (const m of queue) {
+    broadcast({ type: 'autopilot-opening', payload: { url: m.url, title: m.title || m.url } });
+    /* A posting that is already open (left from a run that stopped for the
+     * user's Submit, or the user's own tab) is worked in place. Opening a
+     * second copy of it is how a window ends up with the same job twice. */
+    const key = tabUrlKey(m.url);
+    let tab = null;
+    let reused = false;
+    try {
+      const openTabs = await webTabs(false);
+      tab = openTabs.find((t) => key && tabUrlKey(t.url) === key) || null;
+      reused = !!tab;
+    } catch (_) {
+      tab = null;
+    }
+    if (tab) {
+      opened.push({ tabId: tab.id, url: m.url, title: m.title || '', ok: true, error: '', reused: true });
+    } else {
+      try {
+        tab = await extApi.tabs.create({ url: m.url, active: false });
+      } catch (e) {
+        const error = `could not open this posting — ${(e && e.message) || e}`;
+        opened.push({ tabId: null, url: m.url, title: m.title || '', ok: false, error });
+        await fileQueueError(m.url, error, 'auto-apply: tabs.create failed');
+        continue;
+      }
+      const created = await waitForTabReady(tab.id, 25000);
+      if (!created.ok) {
+        const error = `this posting never finished loading — ${created.error}`;
+        opened.push({ tabId: tab.id, url: m.url, title: m.title || '', ok: false, error });
+        await fileQueueError(m.url, error, 'auto-apply: posting tab did not load');
+        await closeTab(tab.id);
+        continue;
+      }
+      opened.push({ tabId: tab.id, url: m.url, title: m.title || '', ok: true, error: '' });
+    }
+    if (reused) tab = Object.assign({}, tab, { reused: true });
+
+    const run = await runAutopilotOnTabs({
+      mode,
+      userInitiated: true,
+      tabIds: [tab.id],
+      maxTabs: 1,
+      quietFinish: true,
+    });
+    if (run && run.autoEnabled) autoEnabled = true;
+    const record = (run.results || [])[0] || null;
+    if (!record) {
+      const error = 'this posting was refused by the queue — see Settings → Errors';
+      results.push({ tabId: tab.id, url: m.url, title: m.title || '', ok: false, phase: 'queue', reason: error, error });
+    } else {
+      results.push(Object.assign({ url: record.url || m.url, title: record.title || m.title || '' }, record));
+    }
+    const keep = !!record && record.awaitingUser === true;
+    if (!keep) await closeTab(tab.id);
+  }
+
+  return {
+    opened,
+    results,
+    autoEnabled,
+    considered: queue.length,
+    unopened: all.slice(cap).map((m) => ({ url: m.url, title: m.title || '', score: m.score }) ),
+  };
+}
+
+/* ===================== CV-matched job-search driver ===================== */
+/*
+ * An open results page (LinkedIn Jobs, Indeed) is a queue of postings. The
+ * driver turns it into applications in three steps:
+ *   1. read every card on the open results page(s) — title, company, location,
+ *      Easy Apply / Applied badges, job id (content/autopilot.js collectJobs),
+ *   2. score each posting against the saved CV (lib/matching.js) and keep the
+ *      matches, storing a named reason for every skip,
+ *   3. open each match as its own tab so the existing autopilot can click
+ *      Easy Apply (modal, multi-step) or Apply (external tab, followed by the
+ *      `apply.external` handoff below) and fill + submit it.
+ *
+ * Nothing here loosens an existing boundary: the block/allow lists, the
+ * per-run caps, the submit gate (mode `full`) and the tracked confirmation all
+ * still apply. A posting is never "applied" just because a button was clicked.
+ */
+
+/* The storage defaults are the single definition of what a search run opens
+ * (Settings → Autopilot → Matched job search); this only adds the fallbacks
+ * needed when a settings object arrives without them. */
+const DEFAULT_SEARCH = Object.assign(
+  {
+    enabled: true,
+    autoSubmit: true,
+    minScore: Matcher ? Matcher.DEFAULT_MIN_SCORE : 50,
+    maxJobsPerRun: 8,
+    families: [],
+    extraKeywords: [],
+    excludeKeywords: [],
+  },
+  (St && St.DEFAULT_SETTINGS && St.DEFAULT_SETTINGS.autopilot && St.DEFAULT_SETTINGS.autopilot.search) || {}
+);
+
+function searchConfig(settings) {
+  const ap = (settings && settings.autopilot) || {};
+  const cfg = Object.assign({}, DEFAULT_SEARCH, ap.search || {});
+  cfg.minScore = Number.isFinite(Number(cfg.minScore)) ? Number(cfg.minScore) : DEFAULT_SEARCH.minScore;
+  cfg.maxJobsPerRun = Math.max(0, Math.min(50, Number(cfg.maxJobsPerRun) || 0));
+  return cfg;
+}
+
+function matchRecord(m, tab) {
+  return {
+    jobId: String((m && m.jobId) || ''),
+    url: String((m && m.url) || ''),
+    title: String((m && m.title) || '').slice(0, 300),
+    company: String((m && m.company) || '').slice(0, 200),
+    location: String((m && m.location) || '').slice(0, 200),
+    easyApply: !!(m && m.easyApply),
+    applied: !!(m && m.applied),
+    board: (m && m.board) || (tab && JobBoards.boardFor(tab.url).id) || 'generic',
+    sourceTabId: tab ? tab.id : null,
+    sourceUrl: tab ? tab.url : '',
+    score: m && m.match ? m.match.score : 0,
+    reason: m && m.match ? m.match.reason : '',
+    family: m && m.match ? m.match.family : '',
+  };
+}
+
+async function collectSearchMatches(settings, opts) {
+  const o = opts || {};
+  const cfg = searchConfig(settings);
+  const out = {
+    enabled: cfg.enabled !== false,
+    minScore: cfg.minScore,
+    maxJobsPerRun: cfg.maxJobsPerRun,
+    tabs: [],
+    matched: [],
+    skipped: [],
+    errors: [],
+    cards: 0,
+    hasCv: false,
+  };
+  if (!out.enabled) return out;
+
+  let tabs = [];
+  try {
+    if (o.tabId != null) {
+      const tab = await extApi.tabs.get(o.tabId);
+      if (tab) tabs = [tab];
+    } else {
+      tabs = await webTabs(false);
+    }
+  } catch (e) {
+    out.errors.push({ tabId: o.tabId || null, url: '', error: `could not read that tab — ${(e && e.message) || e}` });
+    return out;
+  }
+
+  const sources = tabs.filter((t) => t && t.id != null && JobBoards.isSearchResults(t.url));
+  if (!sources.length) return out;
+
+  const profile = await St.getProfile();
+  const targets = Matcher.buildTargets(profile, settings);
+  out.hasCv = !!targets.hasCv;
+
+  /* Everything already applied to, from this app's own history. Comparable
+   * tools dedupe against local history before applying; without it a second
+   * run re-sends applications to postings the first one already answered. */
+  const appliedKeys = new Set();
+  try {
+    for (const t of await St.getTracker()) {
+      /* Both the form that was submitted and the posting it belongs to: an
+       * external apply's row carries the employer's URL. */
+      for (const u of [t && t.url, t && t.jobUrl]) {
+        const k = tabUrlKey(u);
+        if (k) appliedKeys.add(k);
+      }
+    }
+    for (const j of await St.getJobs()) {
+      if (String((j && j.status) || '').toLowerCase() !== 'applied') continue;
+      const k = tabUrlKey(j.url);
+      if (k) appliedKeys.add(k);
+    }
+  } catch (_) {
+    /* No history is not an error — the run just has nothing to skip. */
+  }
+
+  for (const tab of sources) {
+    const injection = await ensureContentInTab(tab.id);
+    if (!injection.ok) {
+      out.errors.push({ tabId: tab.id, url: tab.url || '', error: `could not read this results page — ${injection.error}` });
+      continue;
+    }
+    /* Scroll the virtualised list first, so "the postings on this page" means
+     * the whole page and not the first screenful. Best-effort: an older content
+     * script, a page that does not scroll or a short list all just return. */
+    try {
+      await extApi.tabs.sendMessage(tab.id, { type: 'expand-jobs', payload: { passes: 6 } });
+    } catch (_) {
+      /* Older content script / no listener — read what is there. */
+    }
+    let res = null;
+    try {
+      res = await extApi.tabs.sendMessage(tab.id, { type: 'collect-jobs' });
+    } catch (e) {
+      res = { ok: false, error: (e && e.message) || String(e) };
+    }
+    if (!res || res.ok === false) {
+      out.errors.push({ tabId: tab.id, url: tab.url || '', error: (res && res.error) || 'the page did not return its job list' });
+      continue;
+    }
+    const cards = Array.isArray(res.cards) ? res.cards : [];
+    if (appliedKeys.size) {
+      for (const c of cards) {
+        const k = tabUrlKey(c && c.url);
+        if (k && appliedKeys.has(k)) c.applied = true;
+      }
+    }
+    out.cards += cards.length;
+    const probe = res.probe || null;
+    const ranked = Matcher.rankJobs(cards, targets, { minScore: cfg.minScore });
+    out.tabs.push({
+      tabId: tab.id,
+      url: tab.url || '',
+      title: String(tab.title || '').slice(0, 300),
+      board: JobBoards.boardFor(tab.url).id,
+      cards: cards.length,
+      matched: ranked.matched.length,
+      skipped: ranked.skipped.length,
+      probe,
+    });
+    /* "0 postings" with no numbers is indistinguishable from a broken
+     * extension. The probe says which of the two it is: no list on the page
+     * (sign-in wall, nothing loaded) or a list in an unknown shape (a redesign
+     * of the markup). Both are actionable; the bare zero is not. */
+    if (!cards.length) {
+      const p = probe || {};
+      out.errors.push({
+        tabId: tab.id,
+        url: tab.url || '',
+        error: (p.jobLinks || 0)
+          ? `${p.jobLinks} job link(s) and ${p.listItems || 0} list item(s) were on this results page, but none could be read as a posting — the site changed its markup; press Preview again after scrolling the list once`
+          : 'this results page has no job links in it — scroll the results list once so the postings render (or sign in if you are on a wall), then press Preview again',
+        probe,
+      });
+    }
+    for (const m of ranked.matched) out.matched.push(matchRecord(m, tab));
+    for (const s of ranked.skipped) out.skipped.push(matchRecord(s, tab));
+  }
+
+  /* Same posting seen twice (two open search tabs, or a card + its link). */
+  const seen = new Set();
+  out.matched = out.matched.filter((m) => {
+    const key = m.jobId || tabUrlKey(m.url);
+    if (!m.url || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  out.matched.sort((a, b) => b.score - a.score);
+
+  const cap = cfg.maxJobsPerRun;
+  out.overflow = out.matched.slice(cap).map((m) => ({ title: m.title, url: m.url, score: m.score }));
+  out.matched = out.matched.slice(0, cap);
+  /* The popup lists skips with reasons; 60 is plenty and keeps the response
+   * small on a page with 25+ postings. */
+  out.skipped = out.skipped.slice(0, 60);
+  return out;
+}
+
+/*
+ * Follow the tab an external "Apply" opened.
+ *
+ * A content script cannot see other tabs, so the page asks here. The new tab is
+ * identified by `openerTabId` (what Chrome sets for target=_blank/window.open)
+ * or by not existing when the run started (`runBaselines`) — never by "some tab
+ * appeared", which could be the user's own click.
+ */
+const runBaselines = new Map(); // source tab id -> Set of tab ids that existed when its run started
+
+async function noteRunStart(tabId) {
+  try {
+    const tabs = await extApi.tabs.query({});
+    runBaselines.set(tabId, new Set(tabs.map((t) => t.id)));
+  } catch (_) {
+    runBaselines.set(tabId, new Set());
+  }
+  if (runBaselines.size > 40) {
+    const oldest = runBaselines.keys().next().value;
+    if (oldest !== tabId) runBaselines.delete(oldest);
+  }
+}
+
+async function findNewApplyTab(sourceTabId, timeoutMs) {
+  const baseline = runBaselines.get(sourceTabId) || new Set();
+  const deadline = Date.now() + Math.max(1000, timeoutMs || 12000);
+  while (Date.now() < deadline) {
+    let tabs = [];
+    try { tabs = await extApi.tabs.query({}); } catch (_) { tabs = []; }
+    const found = tabs.find((t) => {
+      if (!t || t.id == null || t.id === sourceTabId) return false;
+      if (!/^https?:/i.test(String(t.url || ''))) return false;
+      if (isSystemUrl(t.url)) return false;
+      if (t.openerTabId === sourceTabId) return true;
+      /* Without a baseline (worker restarted mid-run) only `openerTabId` is
+       * evidence — never "some tab exists that we did not record". */
+      return baseline.size > 0 && !baseline.has(t.id);
+    });
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
+}
+
+async function followExternalApply(sourceTabId, payload) {
+  const o = payload || {};
+  if (sourceTabId == null) return { ok: false, error: 'no source tab to follow' };
+  const mode = ['fill-only', 'fill-and-step', 'full'].includes(o.mode) ? o.mode : 'full';
+  const settings = await St.getSettings();
+
+  const waitMs = Math.max(1500, Math.min(30000, Number(o.waitMs) || 12000));
+  const found = await findNewApplyTab(sourceTabId, waitMs);
+  if (!found) {
+    /* Not an error entry: the page itself is still on screen and explains the
+     * dead Apply click. Filing here too would double-report it. */
+    return {
+      ok: false,
+      error: `no new tab appeared after clicking Apply within ${Math.round(waitMs / 1000)}s — the site may have opened the form in this tab, or the click did nothing`,
+    };
+  }
+
+  const ready = await waitForTabReady(found.id, 30000);
+  if (!ready.ok) {
+    const error = `the new application tab never finished loading — ${ready.error}`;
+    await fileQueueError(found.url || '', error, 'apply.external: waitForTabReady');
+    return { ok: false, error };
+  }
+  const tab = ready.tab || found;
+  const url = tab.url || found.url || '';
+  const board = JobBoards.boardFor(url);
+
+  /* The employer site is a different board, so the allow/block list is checked
+   * against *it*, exactly as it would be for a normal run. */
+  const allowed = JobBoards.applyAllowed(settings.autopilot || {}, board.id);
+  if (!allowed.ok) {
+    await fileQueueError(url, allowed.reason, 'apply.external: the employer site is on the allow/block list');
+    return { ok: false, error: `${allowed.reason} (${JobBoards.normalizeHost(url)})` };
+  }
+  const host = JobBoards.normalizeHost(url);
+  const blocked = (settings.blockedSites || []).some((b) => {
+    const blk = String(b).trim().toLowerCase();
+    return blk && (host === blk || host.endsWith('.' + blk) || host.includes(blk));
+  });
+  if (blocked) {
+    const error = `${host} is on the block list — allow it again from the popup to run here`;
+    await fileQueueError(url, error, 'apply.external: blocked site');
+    return { ok: false, error };
+  }
+
+  const injection = await ensureContentInTab(found.id);
+  if (!injection.ok) {
+    const error = `the extension could not inject into the new application tab — ${injection.error}`;
+    await fileQueueError(url, error, 'apply.external: ensureContentInTab');
+    return { ok: false, error };
+  }
+
+  await noteRunStart(found.id);
+  /* The posting that sent us here, so the tracker records the job rather than
+   * the employer page's heading. */
+  const job = o.job || {};
+  const jobContext = {
+    title: String(job.title || '').slice(0, 300),
+    company: String(job.company || '').slice(0, 200),
+    location: String(job.location || '').slice(0, 200),
+    url: String(job.url || '').slice(0, 800),
+  };
+  /*
+   * Fire and forget: a real application can take minutes, and an MV3 service
+   * worker must not hold a message channel open that long. The tab reports its
+   * own progress/finish (autopilot-progress / autopilot-finished), which is
+   * what the popup, the run history and the tracker already listen for.
+   */
+  Promise.resolve(extApi.tabs.sendMessage(found.id, {
+    type: 'autopilot-start',
+    payload: { mode, force: true, jobContext },
+  })).then((res) => {
+    broadcast({ type: 'autopilot-run-progress', payload: Object.assign({ tabId: found.id, url, title: tab.title, external: true, board: board.id }, res || {}) });
+  }).catch((e) => {
+    fileQueueError(url, `the external application tab refused the run — ${(e && e.message) || e}`, 'apply.external: autopilot-start failed').catch(() => {});
+  });
+
+  broadcast({ type: 'autopilot-external', payload: { sourceTabId, tabId: found.id, url, host, mode } });
+  return { ok: true, tabId: found.id, url, host, title: String(tab.title || '').slice(0, 300), mode, board: board.id };
+}
+
+async function startAutoApplying(opts) {
+  const o = opts || {};
+  const settings = await St.getSettings();
+  const ap = settings.autopilot || {};
+  const mode = o.mode || ap.mode || 'fill-and-step';
+  const cfg = searchConfig(settings);
+  /* One page, page 1, job by job (lib/searchurl.js). `openSearchPage: false`
+   * keeps the older flow: open the saved job pages, then treat every match as
+   * a tab. */
+  const onePage = cfg.enabled !== false && cfg.openSearchPage !== false;
+
+  // 1. Read every tab — records the job pages it finds (St.saveJob).
+  const scan = await scanAllTabs({});
+  const jobTabsOpen = scan.tabs.filter((t) => t.jobPage && t.tabId != null).length;
+
+  // 1a. The one page: the configured search, forced to page 1. This is the
+  //     only tab the run opens for itself here — never one per posting.
+  const searchTab = onePage ? await ensureSearchTab(settings, o) : { ok: false };
+
+  // 1b. Read THAT page and match it against the CV. With the one-page flow off,
+  //     `o.searchTabId` narrows it to the tab the popup was opened on;
+  //     otherwise every open results page counts.
+  const search = await collectSearchMatches(settings, {
+    tabId: searchTab && searchTab.ok ? searchTab.tabId : (o.searchTabId != null ? o.searchTabId : null),
+  });
+  if (onePage && searchTab && !searchTab.ok && searchTab.error) {
+    search.errors.push({ tabId: searchTab.tabId || null, url: searchTab.url || '', error: searchTab.error });
+  }
+  for (const m of search.matched) {
+    await St.saveJob({
+      url: m.url,
+      title: m.title,
+      company: m.company,
+      location: m.location,
+      board: m.board,
+      host: JobBoards.normalizeHost(m.url),
+      status: 'matched',
+    }).catch(() => {});
+  }
+
+  let opened = [];
+  let unopened = [];
+  let missing = 0;
+  let results = [];
+  let skipped = [];
+  let autoEnabled = false;
+  let reason = '';
+
+  if (onePage) {
+    /* 2. Job by job from the page that is already open: one posting tab at a
+     *    time, applied to and closed again before the next one starts. */
+    const seq = await runPostingsSequentially(settings, search.matched, mode);
+    opened = seq.opened;
+    unopened = seq.unopened;
+    results = seq.results;
+    autoEnabled = !!seq.autoEnabled;
+    if (!results.length) {
+      reason = search.errors.length
+        ? search.errors[0].error
+        : `none of the ${search.cards || 0} posting(s) on your search page matched your CV`;
+    }
+  } else {
+    // 2. (one-page flow off) Open the CV matches + saved job pages that aren't
+    //    open, so a run can start from the popup or a fresh browser.
+    const wantOpen = o.openSaved !== undefined ? !!o.openSaved : ap.openSavedTabs !== false;
+    const jobs = await St.getJobs();
+    /* Only single postings (or their forms). A results page saved by an older
+     * build is not a page to reopen: it is somebody's old filter state, and it
+     * comes back as "No results found" in a tab the user never asked for. */
+    const jobish = (jobs || []).filter((j) => {
+      const url = String((j && j.url) || '');
+      if (!url) return false;
+      return JobBoards.isOpenableJobPage(url);
+    });
+    const openNow = new Set(scan.tabs.map((t) => tabUrlKey(t.url)));
+    /* Matches first: they are the postings the user actually asked about, so
+     * they must win the per-run opening cap over older saved pages. */
+    const queue = [];
+    const queued = new Set();
+    for (const m of search.matched) {
+      const key = tabUrlKey(m.url);
+      if (!key || queued.has(key) || openNow.has(key)) continue;
+      queued.add(key);
+      queue.push({ url: m.url, title: m.title, company: m.company });
+    }
+    const missingJobs = wantOpen ? jobish.filter((j) => !openNow.has(tabUrlKey(j.url)) && !queued.has(tabUrlKey(j.url))) : [];
+    missing = missingJobs.length;
+    const savedCap = Math.max(0, Number(o.maxOpen != null ? o.maxOpen : (ap.maxOpenPerRun != null ? ap.maxOpenPerRun : 3)) || 0);
+    const cap = Math.max(
+      Math.min(queue.length, searchConfig(settings).maxJobsPerRun),
+      savedCap
+    );
+    const res = await openMissingJobTabs(queue.concat(missingJobs), Math.max(0, cap));
+    opened = res.opened;
+    unopened = res.unopened;
+
+    // 3. Run the queue over every eligible job tab (the opened ones included),
+    //    with the CV matches first so the per-run cap can never squeeze them out.
+    const matchedKeys = new Set(search.matched.map((m) => tabUrlKey(m.url)));
+    const priorityTabIds = opened
+      .filter((x) => x && x.ok && x.tabId != null && matchedKeys.has(tabUrlKey(x.url)))
+      .map((x) => x.tabId);
+    const run = await runAutopilotOnTabs({
+      mode,
+      userInitiated: true,
+      maxTabs: ap.maxTabsPerRun,
+      priorityTabIds,
+    });
+    results = run.results || [];
+    skipped = run.skipped || [];
+    autoEnabled = !!run.autoEnabled;
+    reason = run.reason || '';
+  }
+
+  /* Attach the match that caused each run, so the popup can show
+   * "B2B Sales Manager · 78 · title matches sales" next to the outcome. */
+  const byTabId = new Map();
+  const byUrl = new Map();
+  for (const m of search.matched) {
+    byUrl.set(tabUrlKey(m.url), m);
+    const openTab = opened.find((x) => x && x.ok && tabUrlKey(x.url) === tabUrlKey(m.url));
+    if (openTab && openTab.tabId != null) byTabId.set(openTab.tabId, m);
+  }
+  for (const r of results) {
+    const m = byTabId.get(r.tabId) || byUrl.get(tabUrlKey(r.url));
+    if (m) {
+      r.match = { score: m.score, reason: m.reason, family: m.family, easyApply: !!m.easyApply };
+      r.title = r.title || m.title;
+    }
+  }
+
+  return {
+    ok: true,
+    mode,
+    /* Which build produced this report. A browser still running the previous
+     * unpacked build answers without it (and with the old all-tabs rows), so
+     * "did my reload take?" is answerable from the report itself. */
+    build: (() => {
+      try {
+        return (extApi.runtime.getManifest && extApi.runtime.getManifest().version) || '';
+      } catch (_) {
+        return '';
+      }
+    })(),
+    ran: results.length,
+    considered: results.length + skipped.length,
+    failed: results.filter((r) => r.ok === false).length,
+    awaitingUser: results.filter((r) => r.awaitingUser).length,
+    autoEnabled,
+    results,
+    skipped,
+    reason,
+    tabs: scan.tabs,
+    scannedTabs: scan.tabs.length,
+    jobTabsOpen,
+    jobsSaved: scan.jobsSaved,
+    savedJobsMissing: missing,
+    openedTabs: opened,
+    unopenedSavedJobs: unopened,
+    search,
+    searchTab: onePage && searchTab && searchTab.ok
+      ? {
+        tabId: searchTab.tabId,
+        url: searchTab.url,
+        created: !!searchTab.created,
+        navigated: !!searchTab.navigated,
+        adopted: !!searchTab.adopted,
+        board: searchTab.board || '',
+      }
+      : null,
+  };
 }
 
 function recordHost(url) {
@@ -714,6 +1570,75 @@ async function bridgeFetch(method, path, body) {
   }
 }
 
+/*
+ * Commands the desktop console can hand to the browser.
+ *
+ * The console cannot reach the extension directly, so it queues one command on
+ * the bridge (`POST /command`) and the browser polls for it. A one-minute alarm
+ * is the floor MV3 allows for a sleeping service worker; a poll also happens
+ * every time the console is touched (health check, sync), so pressing the button
+ * in the console while the browser is awake is picked up straight away.
+ */
+let lastBridgePollAt = 0;
+let lastCommandId = '';
+
+async function bridgePollCommands(force) {
+  const now = Date.now();
+  if (!force && now - lastBridgePollAt < 4000) return { ok: true, skipped: 'polled a moment ago' };
+  lastBridgePollAt = now;
+
+  const res = await bridgeFetch('GET', '/command');
+  if (!res.ok) return res; // console not running — the normal case
+  const command = res.data && res.data.command;
+  if (!command || !command.id || command.id === lastCommandId) return { ok: true, command: null };
+  lastCommandId = command.id;
+
+  if (command.type !== 'autopilot.start-run') {
+    await bridgeFetch('POST', '/command-result', {
+      id: command.id,
+      result: { ok: false, error: `the browser does not know the command "${command.type}"` },
+    });
+    return { ok: true, ran: false };
+  }
+
+  let result;
+  try {
+    result = await startAutoApplying(command.payload || {});
+  } catch (e) {
+    result = { ok: false, error: (e && e.message) || String(e) };
+  }
+  await bridgeFetch('POST', '/command-result', { id: command.id, result });
+  return { ok: true, ran: true, result };
+}
+
+try {
+  if (extApi.alarms && extApi.alarms.create) {
+    extApi.alarms.create('jobhunter-bridge-poll', { periodInMinutes: 1 });
+    extApi.alarms.onAlarm.addListener((alarm) => {
+      if (!alarm || alarm.name !== 'jobhunter-bridge-poll') return;
+      bridgePollCommands(true).catch(() => {});
+    });
+  }
+} catch (_) {
+  /* Firefox without the alarms permission — the poll still runs on demand. */
+}
+
+/*
+ * Housekeeping on every worker start: drop stored rows that are not postings
+ * (results pages saved by an earlier build — reopening one produced a mystery
+ * tab reading "No results found") and collapse rows that differ only by
+ * tracking params, so one posting is opened once.
+ */
+try {
+  if (St && typeof St.pruneSavedJobs === 'function') {
+    St.pruneSavedJobs().then((r) => {
+      if (r && (r.removed || r.merged)) broadcast({ type: 'jobs-pruned', payload: r });
+    }).catch(() => {});
+  }
+} catch (_) {
+  /* Never let cleanup stop the worker from starting. */
+}
+
 extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   switch (msg && msg.type) {
     case 'llm.complete':
@@ -738,6 +1663,35 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'autopilot.run-all':
       runAutopilotOnTabs(msg.payload).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
       return true;
+    /* One press: read every tab → record job pages → open the saved ones that
+     * aren't open → run the autopilot queue over them. */
+    case 'autopilot.start-run':
+      startAutoApplying(msg.payload).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    /*
+     * "Apply to matching jobs": the same one-press flow, but it starts from a
+     * results list (LinkedIn/Indeed). It reads that page, matches the postings
+     * to the CV and opens each match as its own tab.
+     */
+    case 'autopilot.search-run': {
+      const payload = Object.assign({}, msg.payload || {});
+      if (payload.tabId != null && payload.searchTabId == null) payload.searchTabId = payload.tabId;
+      startAutoApplying(payload).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    }
+    /* Read-only preview: what would be applied to, and why the rest is skipped. */
+    case 'search.preview':
+      (async () => {
+        const settings = await St.getSettings();
+        const plan = await collectSearchMatches(settings, { tabId: (msg.payload || {}).tabId });
+        return Object.assign({ ok: true }, plan);
+      })().then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    /* The page clicked Apply and no form appeared in its own tab — follow the
+     * employer tab the site opened and run the same autopilot there. */
+    case 'apply.external':
+      followExternalApply(sender.tab && sender.tab.id, msg.payload).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
     case 'autopilot.start': {
       const tabId = (msg.payload && msg.payload.tabId) || (sender.tab && sender.tab.id);
       if (tabId == null) { sendResponse({ ok: false, error: 'no tab to run' }); return false; }
@@ -755,6 +1709,7 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return { ok: false, error, host, title, tabId, phase: 'inject', stopReason: error };
         }
 
+        await noteRunStart(tabId);
         let res;
         try {
           res = await extApi.tabs.sendMessage(tabId, { type: 'autopilot-start', payload: msg.payload || {} });
@@ -885,7 +1840,10 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'autopilot-finished': {
       const p = (msg.payload || {});
       const tabId = sender.tab ? sender.tab.id : null;
-      if (tabId != null) lastProgress.delete(tabId);
+      if (tabId != null) {
+        lastProgress.delete(tabId);
+        runBaselines.delete(tabId);
+      }
       /*
        * History has to be honest: a run that ended refused or in an error was
        * recorded as ok:true with a long stopReason, so "what keeps failing" in
@@ -994,13 +1952,24 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     /* ----------------------------- bridge ----------------------------- */
     case 'bridge.health':
-      bridgeFetch('GET', '/health').then(sendResponse);
+      bridgeFetch('GET', '/health').then((r) => {
+        /* Touching the console is also a good moment to pick up a command the
+         * user queued there — no need to wait for the next alarm. */
+        if (r && r.ok) bridgePollCommands(true).catch(() => {});
+        sendResponse(r);
+      });
+      return true;
+    case 'bridge.pollCommands':
+      bridgePollCommands(true).then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
       return true;
     case 'sync.push':
       (async () => {
         const bundle = await St.exportAll();
         return bridgeFetch('POST', '/sync', bundle);
-      })().then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      })().then((r) => {
+        bridgePollCommands(true).catch(() => {});
+        sendResponse(r);
+      }).catch((e) => sendResponse({ ok: false, error: String(e) }));
       return true;
     case 'sync.pull':
       (async () => {

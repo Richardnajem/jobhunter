@@ -6,7 +6,14 @@
  */
 'use strict';
 
-const bridge = window.bridge;
+/*
+ * The preload exposes `bridge` through contextBridge, which installs it as a
+ * NON-CONFIGURABLE global. A top-level `const bridge = window.bridge` is then a
+ * SyntaxError ("Identifier 'bridge' has already been declared") — which killed
+ * this whole file, so the Screen Fill window rendered but nothing it defines
+ * ever ran. Keep the alias distinct from the exposed global.
+ */
+const desktopBridge = window.bridge;
 
 let rows = [];
 let scale = { x: 1, y: 1 };
@@ -15,7 +22,7 @@ let busy = false;
 /* --------------------------------- capture -------------------------------- */
 
 async function captureCanvas() {
-  const sources = await bridge.getSources();
+  const sources = await desktopBridge.getSources();
   const src =
     sources.find((s) => /entire|screen|primary|display 1/i.test(s.name)) || sources[0];
   if (!src) throw new Error('No screen found to capture');
@@ -71,7 +78,7 @@ async function scan() {
   setBusyUI(true);
   try {
     const canvas = await captureCanvas();
-    const screenSize = await bridge.getScreen();
+    const screenSize = await desktopBridge.getScreen();
     scale = { x: screenSize.width / canvas.width, y: screenSize.height / canvas.height };
 
     setStatus('OCR reading screen…', '');
@@ -93,7 +100,7 @@ async function scan() {
     const lines = groupLines(words);
     // Ignore tiny lines and obvious noise
     const meaningful = lines.filter((l) => l.text.length >= 2 && l.text.length <= 200);
-    rows = await bridge.classifyBatch(meaningful);
+    rows = await desktopBridge.classifyBatch(meaningful);
     render();
     setStatus(`Found ${rows.length} label${rows.length === 1 ? '' : 's'}. Confirm each row.`, 'ok');
   } catch (err) {
@@ -142,7 +149,10 @@ function render() {
 
     const valueTd = document.createElement('td');
     if (row.value) {
-      valueTd.textContent = row.value;
+      valueTd.textContent = row.fileUpload
+        ? row.value.slice(0, 160) + (row.value.length > 160 ? '…' : '')
+        : row.value;
+      if (row.fileUpload) valueTd.title = 'CV text on file — press Copy, then attach the PDF in the app';
     } else if (row.kind === 'question') {
       valueTd.textContent = '— ask AI —';
       valueTd.style.color = '#9ca3af';
@@ -155,7 +165,7 @@ function render() {
     const acts = document.createElement('div');
     acts.className = 'row-actions';
 
-    if (row.value && row.kind !== 'question') {
+    if (row.value && row.kind !== 'question' && !row.fileUpload) {
       const fill = document.createElement('button');
       fill.className = 'mini fill';
       fill.textContent = 'Fill';
@@ -192,7 +202,7 @@ async function doFill(row, value) {
   const x = (row.x + row.w + 30) * scale.x; // just right of the label text
   const y = (row.y + row.h / 2) * scale.y;
   setStatus('Filling…', '');
-  const res = await bridge.fillField(x, y, value, row.text);
+  const res = await desktopBridge.fillField(x, y, value, row.text);
   if (res && res.copiedOnly) {
     setStatus('Copied — click the field and paste (auto-click needs Windows)', 'ok');
   } else if (res && res.ok) {
@@ -208,7 +218,7 @@ async function doAi(row) {
   setBusyUI(true);
   try {
     setStatus('Asking local AI…', '');
-    const r = await bridge.llmComplete(row.text);
+    const r = await desktopBridge.llmComplete(row.text);
     if (!r.ok) {
       setStatus('AI error: ' + r.error, 'err');
       return;
@@ -240,7 +250,7 @@ function setStatus(text, cls) {
 /* -------------------------------- settings -------------------------------- */
 
 async function loadSettings() {
-  const data = await bridge.getData();
+  const data = await desktopBridge.getData();
   const llm = (data.settings && data.settings.llm) || {};
   document.getElementById('llm-provider').value = llm.provider || 'openai';
   document.getElementById('llm-endpoint').value = llm.endpoint || 'http://127.0.0.1:1234/v1';
@@ -261,7 +271,7 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  const data = await bridge.getData();
+  const data = await desktopBridge.getData();
   const settings = (data.settings || {});
   settings.llm = {
     provider: document.getElementById('llm-provider').value,
@@ -273,7 +283,7 @@ async function saveSettings() {
     enabled: true,
   };
   settings.hideWindow = document.getElementById('hide-window').checked;
-  await bridge.saveSettings(settings);
+  await desktopBridge.saveSettings(settings);
 }
 
 document.getElementById('btn-test').addEventListener('click', async () => {
@@ -286,7 +296,7 @@ document.getElementById('btn-test').addEventListener('click', async () => {
   const status = document.getElementById('llm-status');
   status.textContent = 'Testing…';
   status.className = 'status';
-  const r = await bridge.testLlm(llm);
+  const r = await desktopBridge.testLlm(llm);
   if (!r.ok) {
     status.textContent = '✗ ' + r.error;
     status.className = 'status err';
@@ -331,7 +341,7 @@ document.getElementById('import-file').addEventListener('change', async (e) => {
   try {
     const data = JSON.parse(await file.text());
     if (!data || typeof data !== 'object') throw new Error('bad file');
-    const res = await bridge.importData({
+    const res = await desktopBridge.importData({
       profile: data.profile,
       memory: Array.isArray(data.memory) ? data.memory : [],
       settings: data.settings,

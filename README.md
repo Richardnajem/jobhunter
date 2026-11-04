@@ -43,7 +43,47 @@ adapter for company career pages. Per tab it:
 
 Enable `full` only for sites you trust. The submit gate is deliberately
 paranoid: any control that *might* be Submit is classified as Submit, and
-Submit is never clicked outside `full`.
+Submit is never clicked outside `full`. A click on Submit only counts as an
+application when the site shows a confirmation.
+
+**CV-matched search → apply.** Open your LinkedIn Jobs results (or Indeed
+results) as usual, then popup → *Tabs & Autopilot* → **⚡ Apply to matching
+jobs**. It reads the results list, scores every posting against your saved CV
+(role families — operations, sales, account management, business development,
+customer success, admin/coordination — plus seniority, your target titles and
+any extra keywords you add), and opens **only the matches** as their own tabs:
+
+* **Easy Apply** → the modal is filled, stepped through Next / Review, and
+  submitted (only when “Submit matched applications” is ticked).
+* **Normal Apply** → the employer tab the posting opens is followed, filled and
+  submitted there — the tab is identified by `openerTabId` (or by not existing
+  when the run started), never by “a tab appeared”.
+
+Every posting it skips is listed with its score and the reason (*Preview CV
+matches* shows the same list without touching anything). Minimum score, max
+matched jobs per run, extra/exclude keywords and the family list live in
+*Settings → Autopilot → Matched job search*. A results page is never treated as
+an application: autopilot refuses it by name and points here.
+
+A results page is never stored as a saved job (reopening one used to produce a
+tab stuck on *No results found*), and a posting's tracking params no longer make
+it look like two: one posting is one row, one tab.
+
+Agreement/consent checkboxes (*I agree to the terms/privacy policy*) are never
+ticked for you — the run reports the skip and leaves it to you, so a submitted
+application never contains a legal statement the engine chose.
+
+If **Preview CV matches** reports *0 postings*, the popup also prints what the
+page actually held (job links, list items). Two different repairs follow: no
+links means the list has not rendered (scroll it once) or the page is a sign-in
+wall; links but no postings means the site re-skinned its cards — the parser
+falls back to reading each `/jobs/view/` link's card text, so scroll once and
+press Preview again. *Settings → Errors* keeps the same numbers.
+
+On the console's **⚡ Start auto-applying**, "9 failed" is not the whole answer:
+the last run is listed under the header with one row per tab and the reason it
+produced (blocked site, already applied, PDF/store page, a results page that
+belongs to the search flow), and the same reasons are in *Runs* and *Errors*.
 
 **Learns from its mistakes.** Two layers, both stored per site:
 
@@ -90,7 +130,8 @@ JobHunter/
 │  ├─ background.js      LLM proxy, all-tabs scan, run-all queue, bridge client
 │  ├─ lib/
 │  │  ├─ models.js       Hermes + vision presets, role resolution
-│  │  ├─ jobboards.js    board/ATS adapters, job capture
+│  │  ├─ jobboards.js    board/ATS adapters, job capture, results-list reading
+│  │  ├─ matching.js     CV ↔ posting scoring for the search driver
 │  │  ├─ learning.js     lessons, heuristic + LLM reflection
 │  │  ├─ storage.js      the single source of truth for all saved state
 │  │  ├─ jaflog.js       console + ring-buffer + structured error filing
@@ -114,9 +155,12 @@ JobHunter/
 
 **Windows one-click:** double-click `start.bat` in this folder. It installs
 dependencies on first run, checks the sources, runs every unit test, builds
-`extension/dist/extension`, opens the desktop console, launches Opera GX with
-the extension loaded, and then keeps the dev watcher running so saving a file
-rebuilds and hot-reloads the extension. Ctrl+C in that window stops it.
+`extension/dist/extension`, opens the desktop console, then loads JobHunter into
+**your own Opera GX** — option 1, with no prompt and no countdown, because that is
+the only profile that can see your tabs and logins. For the isolated test profile
+(`extension/opera-gx-profile`, no tabs and no logins) run `start.bat test`. It
+then keeps the dev watcher running so saving a file rebuilds and hot-reloads the
+extension. Ctrl+C in that window stops it.
 
 Manual equivalent:
 
@@ -125,18 +169,43 @@ npm run install:all        # extension + desktop dependencies
 
 # 1. build the extension and load it
 npm run build              # -> extension/dist/extension
-npm run gx                 # builds and launches Opera GX with it loaded
+npm run gx:mine             # builds and loads it into YOUR Opera GX profile
+npm run gx                  # ...or into an isolated test profile (no tabs, no logins)
 
 # 2. start the desktop console (optional, for sync + screen OCR)
 npm run desktop
 ```
 
-`npm run gx` uses a dedicated `extension/opera-gx-profile/` folder so your
-normal Opera GX profile is never touched. Opera GX is Chromium-based and takes
-MV3 extensions unchanged; if a fresh profile asks to allow sideloaded
-extensions once, click allow. Manual alternative for any Chromium browser:
-`chrome://extensions` → Developer mode → *Load unpacked* → `extension/dist/extension`.
-Firefox works too (the `lib/api.js` shim prefers `browser`).
+### Which profile it loads into (this is the whole "it does nothing" story)
+
+Opera GX keeps each profile's tabs, logins and extensions to itself. An
+isolated profile is a second browser: it starts with no tabs and no LinkedIn
+session, so scanning there finds nothing and applying stops at every sign-in
+wall. **`npm run gx:mine` loads JobHunter into your own Opera GX**, which is the
+profile holding your open tabs and the LinkedIn you are signed into — that is
+the one to use for real work.
+
+Two things to know:
+
+* **Opera GX must be closed when you run it.** A browser that is already open
+  ignores the extension flag (the new process just hands its window to the
+  running one), which is precisely the "it opens GX but never scans" symptom.
+  `npm run gx:mine -- --restart` closes GX for you; it reopens your session.
+* **The load lasts for that session.** To have JobHunter permanently in your own
+  GX, load it once by hand — `chrome://extensions` → Developer mode → *Load
+  unpacked* → `extension/dist/extension`. The launcher prints the path and puts
+  it on the clipboard.
+
+After launching, the launcher proves what happened instead of guessing: it
+opens the extension's popup through the browser's own debugging port and fails
+loudly if the popup does not render, then reports how many of your tabs the
+window can see (`✓ JobHunter is loaded — 14 open tab(s), 2 of them LinkedIn`).
+
+`npm run gx` (no `:mine`) keeps the dedicated `extension/opera-gx-profile/`
+folder: ideal for trying a change without touching your daily browser. Opera GX
+is Chromium-based and takes MV3 extensions unchanged; if a profile asks to
+allow sideloaded extensions once, click allow. Firefox works too (the
+`lib/api.js` shim prefers `browser`).
 
 Then open *Settings → Models*, point the endpoint at LM Studio, use a Hermes
 preset for text and a vision preset for screenshots, and press *Test

@@ -12,9 +12,20 @@ REM    5) launch Opera GX with JobHunter already loaded
 REM    6) keep the dev watcher running, so saving a file rebuilds
 REM       dist\extension and the loaded extension reloads itself
 REM
-REM  Opera GX runs on its own profile (extension\opera-gx-profile),
-REM  so your everyday Opera GX tabs, logins and extensions are never
-REM  touched. To use the extension in your normal Opera GX instead:
+REM  It loads into YOUR OWN Opera GX by default (option 1) - the window you
+REM  are already signed into. The extension can read the tabs you have open
+REM  (LinkedIn, Indeed, Bayt, ...) and apply there, because it runs in the
+REM  profile that holds those logins. Opera GX must not be running when it
+REM  starts; it says exactly what to do if it is.
+REM
+REM  There is no prompt: one double-click always means "my own GX". To use the
+REM  isolated test profile (extension\opera-gx-profile) instead - your everyday
+REM  GX is never touched, but it has none of your tabs or logins - pass an
+REM  argument:
+REM
+REM    start.bat test       (or: start.bat 2)
+REM
+REM  To have JobHunter in your own GX permanently, load it once:
 REM  chrome://extensions -> Developer mode -> Load unpacked ->
 REM  select the folder printed below.
 REM
@@ -27,9 +38,22 @@ REM ============================================================
 setlocal
 cd /d "%~dp0"
 
+REM Default is option 1: your own Opera GX. "test" / "2" picks the isolated
+REM profile; anything else keeps the default. No interactive prompt, so a
+REM double-click (or a scheduled run) never waits on a countdown.
+set "JH_MODE=mine"
+if /I "%~1"=="test" set "JH_MODE=test"
+if "%~1"=="2" set "JH_MODE=test"
+
 echo ==============================================
 echo  JobHunter - check + test + build + start
 echo ==============================================
+echo.
+if "%JH_MODE%"=="mine" (
+  echo Profile: your own Opera GX ^(option 1, default^) - your open tabs and logins
+) else (
+  echo Profile: isolated test profile - no tabs, no logins ^(start.bat test^)
+)
 echo.
 
 where node >nul 2>nul
@@ -70,14 +94,23 @@ start "JobHunter Console" cmd /c "npm run desktop"
 echo.
 echo [5/6] Launching Opera GX with JobHunter loaded...
 echo Extension folder: %CD%\extension\dist\extension
-echo Profile folder:   %CD%\extension\opera-gx-profile
-echo.
-call npm run gx -- --no-build
+if "%JH_MODE%"=="mine" (
+  echo Profile:          your own Opera GX (tabs + logins visible)
+  echo.
+  call npm run gx:mine -- --no-build
+) else (
+  echo Profile:          %CD%\extension\opera-gx-profile (isolated - no tabs, no logins)
+  echo.
+  call npm run gx -- --no-build
+)
 if errorlevel 1 (
   echo.
-  echo Could not launch Opera GX automatically.
-  echo Open Opera GX yourself, then chrome://extensions -^> Developer mode -^>
-  echo Load unpacked -^> %CD%\extension\dist\extension
+  echo Could not load JobHunter into Opera GX automatically.
+  echo A GX window that is already open ignores the extension flag - close it
+  echo ^(GX reopens your tabs^) and run this file again, or let this do it:
+  echo   npm run gx:mine -- --no-build --restart
+  echo Or load it by hand, once and for good: chrome://extensions -^> Developer
+  echo mode -^> Load unpacked -^> %CD%\extension\dist\extension
   echo.
 )
 

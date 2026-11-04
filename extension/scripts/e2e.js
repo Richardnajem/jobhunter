@@ -20,6 +20,9 @@ const OPERA_GX = 'C:/Users/richa/AppData/Local/Programs/Opera GX/opera.exe';
 const SUITES = [
   'tools/e2e-field-matrix.js', // detection: every field type detected + filled
   'tools/e2e-autopilot.js',    // autopilot: submit gate, all-tabs scan, learning
+  'tools/e2e-auto-apply.js',   // one press: scan tabs → open saved job pages → apply
+  'tools/e2e-search-apply.js', // search results → CV matches → Easy Apply / external apply (needs openssl)
+  'tools/e2e-one-page.js',     // one search page at page 1 → jobs worked one at a time (needs openssl)
   'tools/e2e-ai-test.js',      // AI: open/checkbox/radio/dropdown/number answers
   'tools/e2e-login.js',        // login walls + credential vault (never logs a secret)
 ];

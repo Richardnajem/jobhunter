@@ -1,6 +1,6 @@
 {
   "name": "jobhunter-extension",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "JobHunter — fills any job application from your CV, answers questions with local AI (LM Studio/Hermes + a vision model), steps through multi-step forms on any board, learns from its mistakes, and reads every open tab.",
   "scripts": {
@@ -10,14 +10,18 @@
     "package": "node scripts/build.js --zip",
     "e2e": "node scripts/e2e.js",
     "e2e:gx": "node scripts/e2e.js --gx",
+    "e2e:search": "node tools/e2e-search-apply.js",
+    "e2e:one-page": "node tools/e2e-one-page.js",
     "dev": "node scripts/watch.js",
     "gx": "node scripts/open-gx.js",
+    "gx:mine": "node scripts/open-gx.js --my-profile",
     "gx:dev": "node scripts/open-gx.js --watch",
     "opera": "node scripts/find-opera.js",
     "icons": "node tools/gen-icons.js"
   },
   "license": "MIT",
   "dependencies": {
+    "jobhunter": "file:..",
     "pdf-parse": "^2.4.5"
   }
 }

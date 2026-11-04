@@ -117,6 +117,60 @@ function emptyState(icon, text) {
   return e;
 }
 
+/* A CV can arrive as JSON (our own export), PDF, TXT or MD. PDFs are parsed in
+ * the main process, so the renderer only has to hand over the bytes. */
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.onerror = () => reject(reader.error || new Error('could not read the file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function importCvFile(file) {
+  if (!file) return;
+  const isJson = /\.json$/i.test(file.name) || file.type === 'application/json';
+  if (isJson) {
+    const r = await api.profileImport(JSON.parse(await file.text()));
+    if (!r.ok) throw new Error(r.error || 'import failed');
+    toast(`CV imported — ${r.filledBasics} fields filled`, 'ok');
+    await reloadAll();
+    return;
+  }
+
+  status('Reading ' + file.name + '…');
+  const base64 = await fileToBase64(file);
+  const r = await api.profileImportFile({ name: file.name, type: file.type, base64 });
+  if (!r.ok) {
+    status('✗ ' + r.error, 'err');
+    return;
+  }
+  const bits = [`${r.chars} characters of text`];
+  if (r.pages) bits.push(`${r.pages} page${r.pages === 1 ? '' : 's'}`);
+  if ((r.filled || []).length) bits.push(`${r.filled.length} contact field${r.filled.length === 1 ? '' : 's'} filled`);
+  toast('CV imported — ' + bits.join(' · '), 'ok');
+  if ((r.warnings || []).length) status(r.warnings.join(' · '), '');
+  await reloadAll();
+}
+
+function pickCvFile() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,.pdf,.txt,.md,application/json,application/pdf,text/plain,text/markdown';
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      await importCvFile(file);
+    } catch (e) {
+      status('✗ CV import failed: ' + (e && e.message ? e.message : e), 'err');
+      toast('CV import failed', 'err');
+    }
+  });
+  input.click();
+}
+
 function toast(text, kind) {
   const t = $('toast');
   t.textContent = text;
@@ -440,24 +494,7 @@ function viewProfile() {
           const { json } = await api.profileExport();
           download(`jobhunter-cv-${stamp()}.json`, json);
         }),
-        btn('⤒ Import CV', 'mini', () => {
-          const input = document.createElement('input');
-          input.type = 'file';
-          input.accept = '.json,application/json';
-          input.addEventListener('change', async () => {
-            const file = input.files && input.files[0];
-            if (!file) return;
-            try {
-              const r = await api.profileImport(JSON.parse(await file.text()));
-              if (!r.ok) throw new Error(r.error || 'import failed');
-              toast(`CV imported — ${r.filledBasics} fields filled`, 'ok');
-              await reloadAll();
-            } catch (e) {
-              toast('CV import failed: ' + e.message, 'err');
-            }
-          });
-          input.click();
-        }),
+        btn('⤒ Import CV (PDF/TXT)', 'mini', pickCvFile),
       ],
     }
   );
@@ -539,6 +576,7 @@ function viewProfile() {
           const { json } = await api.profileExport();
           download(`jobhunter-cv-${stamp()}.json`, json);
         }),
+        btn('⤒ Import PDF / TXT', 'mini', pickCvFile),
       ],
     }
   );
@@ -556,8 +594,8 @@ function viewProfile() {
     await reloadAll();
   }));
   resumeActions.appendChild(el('span', 'hint', stats.hasResumeFile
-    ? 'A resume file is attached and will be uploaded on application forms.'
-    : 'No resume file attached — text-only CV.'));
+    ? `Attached: ${(p.resumeMeta && p.resumeMeta.name) || 'resume file'} — uploaded on file inputs, text used for AI answers.`
+    : 'No resume file attached — import a PDF/TXT, or paste the text here.'));
   resumePanel.body.appendChild(resumeActions);
   v.appendChild(resumePanel);
 }
@@ -1155,26 +1193,11 @@ async function viewData() {
           const { json } = await api.profileExport();
           download(`jobhunter-cv-${stamp()}.json`, json);
         }),
-        btn('⤒ Import CV', 'mini', () => {
-          const input = document.createElement('input');
-          input.type = 'file';
-          input.accept = '.json,application/json';
-          input.addEventListener('change', async () => {
-            try {
-              const r = await api.profileImport(JSON.parse(await input.files[0].text()));
-              if (!r.ok) throw new Error(r.error || 'import failed');
-              toast(`CV imported — ${r.filledBasics} fields`, 'ok');
-              await reloadAll();
-            } catch (e) {
-              toast('CV import failed: ' + e.message, 'err');
-            }
-          });
-          input.click();
-        }),
+        btn('⤒ Import CV (PDF/TXT)', 'mini', pickCvFile),
       ],
     }
   );
-  cv.body.appendChild(el('p', 'hint', 'Importing merges field by field: a CV file missing a section never blanks the section you already have.'));
+  cv.body.appendChild(el('p', 'hint', 'JSON merges field by field; a PDF/TXT is parsed for resume text and contact details, filling only fields that are empty. A CV file missing a section never blanks the section you already have.'));
   v.appendChild(cv);
 
   /* Everything, for a full backup or a move to another machine. */
@@ -1315,6 +1338,197 @@ api.onStoreChanged(() => {
   toast('Data updated from the extension', 'ok');
   reloadAll().catch(() => {});
 });
+
+/* ------------------------- start auto-applying ---------------------------- */
+/*
+ * The console cannot drive a browser, so this queues the run on the bridge and
+ * the extension's service worker picks it up. The chip always says which of the
+ * two is happening — queued, running, or what came back — because a button that
+ * silently waits for a minute looks broken.
+ */
+/*
+ * Draw the last run tab by tab.
+ *
+ * The chip is a summary; "9 failed" on its own is the least useful thing a run
+ * can say. Every row here is a tab the browser actually looked at, with the
+ * reason it produced — a blocked site, an already-applied posting, a results
+ * page that belongs to the search flow, or a page the extension could not read.
+ */
+function renderRunReport(result) {
+  const box = $('auto-report');
+  if (!box) return;
+  if (!result) {
+    /* No run yet (or the button was just pressed): nothing to explain. */
+    box.textContent = '';
+    box.hidden = true;
+    return;
+  }
+  const r = result.result || {};
+  const rows = [];
+
+  const push = (kind, className, title, why) => rows.push({ kind, className, title, why });
+
+  if (result.ok === false) {
+    push('error', 'bad', (r.error || 'the browser could not run it'), detailOf(result));
+  } else {
+    const search = r.search || {};
+    if ((search.tabs || []).length) {
+      const read = search.tabs.map((t) => `${t.cards} posting(s)`).join(' + ');
+      push('search', 'good', `${read} read from your results page`,
+        `${(search.matched || []).length} match your CV · ${(search.skipped || []).length} skipped`);
+    }
+    for (const e of search.errors || []) {
+      push('results', 'bad', e.url || 'results page', e.error || 'could not be read');
+    }
+    for (const m of (search.matched || []).slice(0, 6)) {
+      push('match', 'good', m.title || m.url,
+        `${m.company ? m.company + ' · ' : ''}${m.score || 0}/100 · ${m.easyApply ? 'Easy Apply' : 'external apply'}${m.reason ? ' · ' + m.reason : ''}`);
+    }
+    for (const o of (r.openedTabs || []).filter((x) => !x.ok).slice(0, 4)) {
+      push('open', 'bad', o.title || o.url || 'saved job page', 'could not open — ' + (o.error || 'unknown error'));
+    }
+    const results = r.results || [];
+    for (const t of results) {
+      const title = t.title || t.host || t.url || `tab ${t.tabId}`;
+      if (t.ok === false) {
+        push('failed', 'bad', title, t.reason || t.error || 'no reason recorded');
+      } else if (t.awaitingUser) {
+        push('stopped', 'skip', title, `filled ${t.filled || 0}, waiting for your Submit`);
+      } else {
+        push('ran', 'good', title,
+          `${t.filled || 0} filled · ${t.aiAnswered || 0} AI answer(s)${t.stopReason ? ' · ' + t.stopReason : ''}`);
+      }
+    }
+    for (const s of (r.skipped || []).slice(0, 8)) {
+      push('skipped', 'skip', s.title || s.host || s.url || `tab ${s.tabId}`, s.reason || 'unknown reason');
+    }
+    if (r.reason) push('nothing', 'bad', 'Nothing ran', r.reason);
+  }
+
+  box.textContent = '';
+  if (!rows.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  /* `build` is the extension version that produced this report. An old browser
+   * build answers without it (and with the old all-tabs rows), so seeing the
+   * version here is how "did my reload take?" gets answered. */
+  const build = String((result && result.result && result.result.build) || '');
+  const head = document.createElement('h4');
+  head.textContent = (result && result.at
+    ? `Last run · ${new Date(result.at).toLocaleTimeString()}`
+    : 'Last run') + (build ? ` · extension v${build}` : ' · extension build unknown (reload the extension)');
+  box.appendChild(head);
+
+  const shown = rows.slice(0, 18);
+  for (const row of shown) {
+    const line = document.createElement('div');
+    line.className = 'run-line ' + row.className;
+    const kind = document.createElement('span');
+    kind.className = 'run-kind';
+    kind.textContent = row.kind;
+    const body = document.createElement('span');
+    const title = document.createElement('span');
+    title.className = 'run-title';
+    title.textContent = row.title;
+    const why = document.createElement('span');
+    why.className = 'run-why';
+    why.textContent = row.why ? ' — ' + row.why : '';
+    body.appendChild(title);
+    body.appendChild(why);
+    line.appendChild(kind);
+    line.appendChild(body);
+    box.appendChild(line);
+  }
+  if (rows.length > shown.length) {
+    const more = document.createElement('div');
+    more.className = 'run-line skip';
+    more.textContent = `… and ${rows.length - shown.length} more (full list in Runs and Errors)`;
+    box.appendChild(more);
+  }
+}
+
+function detailOf(result) {
+  if (!result) return '';
+  if (result.at) return `queued at ${new Date(result.at).toLocaleTimeString()}`;
+  return '';
+}
+
+function renderCommand(state) {
+  const chip = $('auto-status');
+  const btn = $('btn-auto-apply');
+  if (!chip || !btn) return;
+  const pending = state && state.pending;
+  const result = state && state.result;
+
+  if (pending && !result) {
+    chip.hidden = false;
+    chip.textContent = '⟳ waiting for the browser…';
+    btn.disabled = true;
+    btn.textContent = '⚡ Starting…';
+    renderRunReport(null);
+    return;
+  }
+
+  btn.disabled = false;
+  btn.textContent = '⚡ Start auto-applying';
+  if (!result) {
+    chip.hidden = true;
+    chip.textContent = '';
+    renderRunReport(null);
+    return;
+  }
+
+  const r = result.result || {};
+  chip.hidden = false;
+  if (result.ok) {
+    const opened = (r.openedTabs || []).filter((o) => o.ok).length;
+    const bits = [`ran ${r.ran || 0} tab(s)`];
+    /* Name which page the run worked from: the user's own open search, or one it
+     * opened at page 1 from Settings. "opened N saved page(s)" was the old
+     * flow's wording and described a run that no longer exists. */
+    if (r.searchTab) {
+      bits.push(r.searchTab.created
+        ? 'opened your search (page 1)'
+        : r.searchTab.adopted
+          ? 'used your open search'
+          : 'reused your search page');
+    }
+    if (opened) bits.push(`${opened} posting(s), one at a time`);
+    if (r.awaitingUser) bits.push(`${r.awaitingUser} waiting for your Submit`);
+    if (r.failed) bits.push(`${r.failed} failed`);
+    if (r.jobsSaved) bits.push(`${r.jobsSaved} job page(s) saved`);
+    chip.textContent = '✅ ' + bits.join(' · ');
+  } else {
+    chip.textContent = '⚠ ' + (r.error || 'the browser could not run it');
+  }
+  renderRunReport(result);
+}
+
+async function refreshCommand() {
+  try {
+    renderCommand(await api.commandStatus());
+  } catch (_) {
+    /* the bridge is not the reason the console exists — never fatal */
+  }
+}
+
+$('btn-auto-apply').addEventListener('click', async () => {
+  try {
+    const res = await api.startAutoApply({});
+    renderCommand(res && res.state);
+    toast('Queued — the browser picks it up on its next check (within a minute).', 'ok');
+  } catch (e) {
+    toast('Could not queue the run: ' + (e && e.message ? e.message : e), 'err');
+  }
+});
+
+api.onCommand(renderCommand);
+/* A push is the normal path; this poll only covers a missed event. */
+setInterval(refreshCommand, 5000);
+refreshCommand();
 
 reloadAll().catch((e) => {
   status('✗ ' + (e && e.message ? e.message : e), 'err');

@@ -344,6 +344,96 @@
       <p class="hint">
         Known board ids: <span id="ap-board-ids" class="board-ids"></span>
       </p>
+
+      <h2>Matched job search</h2>
+      <p class="hint">
+        A results page (LinkedIn Jobs, Indeed) is a list of postings, not one
+        application. With this on, the popup can read that list, score every
+        posting against your saved CV, and apply to each match — Easy Apply in
+        the posting itself, or the employer tab a normal Apply opens.
+      </p>
+      <div class="form-row">
+        <label><input id="ap-search-enabled" type="checkbox"> Match open search-result pages against my CV</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-search-submit" type="checkbox"> Submit matched applications (otherwise stop at Review)</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-search-min">Minimum match score (0–100)</label>
+        <input id="ap-search-min" type="number" min="0" max="100" step="1">
+        <label for="ap-search-max">Max matched jobs per run</label>
+        <input id="ap-search-max" type="number" min="0" max="50" step="1">
+      </div>
+      <div class="form-row">
+        <label for="ap-search-extra">Extra title keywords</label>
+        <input id="ap-search-extra" type="text" spellcheck="false" placeholder="community management, tenant relations">
+      </div>
+      <div class="form-row">
+        <label for="ap-search-families">CV role families</label>
+        <input id="ap-search-families" type="text" spellcheck="false" placeholder="operations, sales, account-management">
+      </div>
+      <p class="hint">Known families: <span id="ap-search-family-ids" class="board-ids"></span></p>
+
+      <h3>One page, page 1, job by job</h3>
+      <p class="hint">
+        With this on, “Start auto-applying” works from <strong>one</strong> results
+        page and takes that list one posting at a time: the posting opens in a
+        tab, is filled, then the tab closes before the next one starts. A posting
+        that stops for your own Submit is left open, and postings already in your
+        Applications list are skipped. <strong>If a results page is already open,
+        it is used as it is</strong> — your own keywords and filter chips are
+        kept (industries included) and only the page offset is reset to page 1.
+        Everything below is what gets opened when no results page is open. Turn
+        this off to go back to opening saved job pages.
+      </p>
+      <div class="form-row">
+        <label><input id="ap-search-page" type="checkbox"> Open my search page (page 1) and work job by job</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-search-keywords">Search keywords</label>
+        <input id="ap-search-keywords" type="text" spellcheck="false" placeholder="director or executive or manager or senior">
+      </div>
+      <div class="form-row">
+        <label for="ap-search-location">Location</label>
+        <input id="ap-search-location" type="text" spellcheck="false" placeholder="United Arab Emirates">
+        <label for="ap-search-geoid">geoId (overrides location)</label>
+        <input id="ap-search-geoid" type="text" spellcheck="false" placeholder="e.g. 106204383">
+      </div>
+      <div class="form-row">
+        <label for="ap-search-posted">Posted within</label>
+        <select id="ap-search-posted">
+          <option value="any">Any time</option>
+          <option value="hour">Past hour</option>
+          <option value="day">Past 24 hours</option>
+          <option value="week">Past week</option>
+          <option value="month">Past month</option>
+        </select>
+        <label for="ap-search-exp">Experience level (f_E)</label>
+        <input id="ap-search-exp" type="text" spellcheck="false" placeholder="3,4,5,6">
+      </div>
+      <div class="form-row">
+        <label><input id="ap-search-easy" type="checkbox"> Easy Apply only</label>
+        <label><input id="ap-search-under10" type="checkbox"> Under 10 applicants</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-search-network" type="checkbox"> In my network</label>
+        <label><input id="ap-search-newest" type="checkbox"> Newest postings first</label>
+      </div>
+      <div class="form-row">
+        <label for="ap-search-industries">Industry ids (f_I)</label>
+        <input id="ap-search-industries" type="text" spellcheck="false" placeholder="e.g. 4,96">
+      </div>
+      <div class="form-row">
+        <label for="ap-search-params">Extra URL filters</label>
+        <input id="ap-search-params" type="text" spellcheck="false" placeholder="f_JT=F&amp;f_WT=2">
+      </div>
+      <p class="hint">
+        Experience: 1 internship · 2 entry · 3 associate · 4 mid-senior ·
+        5 director · 6 executive. Industry ids and extra filters are the numbers
+        and flags LinkedIn writes into its own URL — open your filtered search,
+        copy <code>f_I=…</code> or <code>f_JT=…</code> from the address bar and
+        paste it here. Page 1 opens as: <span id="ap-search-url" class="board-ids"></span>
+      </p>
       <div class="form-row">
         <button id="ap-save" class="primary-btn">Save autopilot settings</button>
         <button id="ap-scan" class="mini-btn">🔎 Read all tabs</button>
@@ -446,6 +536,8 @@
   <script src="../lib/storage.js"></script>
   <script src="../lib/models.js"></script>
   <script src="../lib/jobboards.js"></script>
+  <script src="../lib/matching.js"></script>
+  <script src="../lib/searchurl.js"></script>
   <script src="../lib/learning.js"></script>
   <script src="options.js"></script>
   <script src="panels.js"></script>

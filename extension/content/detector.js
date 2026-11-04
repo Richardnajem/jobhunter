@@ -118,6 +118,7 @@
       const nodes = scope.querySelectorAll(CANDIDATE_SEL);
       for (const el of nodes) {
         if (seen.has(el)) continue;
+        if (isCaptchaField(el)) continue;
         const tag = el.tagName;
         if (tag === 'INPUT') {
           const type = (el.type || 'text').toLowerCase();
@@ -1599,6 +1600,40 @@
     return false;
   }
 
+  /*
+   * CAPTCHA plumbing. Sites render a hidden `g-recaptcha-response` textarea (and
+   * hCaptcha/Turnstile equivalents) that the challenge widget writes a token
+   * into. Typing our own value there is useless at best — the token is verified
+   * server-side — and at worst it looks like tampering and gets the application
+   * rejected. These fields are never collected and never filled.
+   */
+  const CAPTCHA_SIG_RE = /(g-recaptcha-response|grecaptcha|g-recaptcha|hcaptcha|h-captcha|cf-turnstile|turnstile|recaptcha-token|arkose|funcaptcha)/i;
+  function isCaptchaField(el) {
+    if (!el) return false;
+    const sig = [el.id, el.name, typeof el.className === 'string' ? el.className : '',
+      el.getAttribute && el.getAttribute('data-sitekey')].filter(Boolean).join(' ');
+    return CAPTCHA_SIG_RE.test(sig);
+  }
+
+  /**
+   * A control whose options don't exist until the list is opened and populated
+   * from the server (BambooHR/Fabric country selects, some Workday pickers).
+   * Filling cannot succeed synchronously, so callers report it as "pick this by
+   * hand" instead of a failure — it is a page that hasn't loaded options, not a
+   * value the app got wrong.
+   */
+  function isLazyPicker(el) {
+    if (!el) return false;
+    if (el.tagName === 'SELECT') {
+      const opts = el.options ? el.options.length : 0;
+      if (opts > 1) return false;
+      // A single blank placeholder option is the same thing as zero.
+      if (opts === 0) return true;
+      return !String(el.options[0].textContent || '').trim();
+    }
+    return isPicker(el) && getAvailableOptions(el).length === 0;
+  }
+
   /**
    * Fill a single element. Returns true when a value was applied.
    */
@@ -1617,6 +1652,7 @@
     if (!v) { Log.skip(dbg + ' SKIP: empty value'); return false; }
     if (!el) { Log.skip(dbg + ' SKIP: null element'); return false; }
     if (el.disabled) { Log.skip(dbg + ' SKIP: element is disabled'); return false; }
+    if (isCaptchaField(el)) { Log.skip(dbg + ' SKIP: CAPTCHA response field — never filled'); return false; }
 
     if (isPicker(el) && el.tagName !== 'SELECT') {
       const ok = fillCustomCombobox(el, v);
@@ -1993,6 +2029,8 @@
     optionCanon,
     classify,
     isPicker,
+    isCaptchaField,
+    isLazyPicker,
     isDateField,
     parseDateValue,
     fillElement,

@@ -37,6 +37,7 @@
       stop: () => {},
       status: () => ({ running: false, phase: 'idle', steps: [] }),
       captureJob: async () => null,
+      collectJobs: () => ({ ok: false, error: 'only the top frame can list postings', cards: [], count: 0 }),
     };
     return;
   }
@@ -77,6 +78,7 @@
       aiAnswered: 0,
       stepIndex: 0,
       awaitingUser: false,
+      externalTabId: null,
       stopReason: '',
       startedAt: 0,
       endedAt: 0,
@@ -166,6 +168,25 @@
     return String(text).replace(/\s+/g, ' ').trim();
   }
 
+  /*
+   * The label of a real control. An element's own text is often empty because the
+   * framework wraps the label in a span (BambooHR/Fabric, MUI, Radix…), so for
+   * an interactive element only, and only when its whole text is short enough
+   * to *be* a label, its textContent is used. A page wrapper with a big subtree
+   * never qualifies, which is what ownText was protecting against.
+   */
+  const INTERACTIVE_SEL = 'button, a, [role="button"], [role="link"], input[type="submit"], input[type="button"]';
+  function interactiveText(el) {
+    try {
+      if (!el || !el.matches || !el.matches(INTERACTIVE_SEL)) return '';
+    } catch (_) {
+      return '';
+    }
+    const raw = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!raw || raw.length > 80) return '';
+    return raw.toLowerCase();
+  }
+
   function labelText(el) {
     const bits = [
       ownText(el),
@@ -199,6 +220,212 @@
     return out;
   }
 
+  /* Visible dialogs: the Easy Apply modal, a "leaving this site" prompt, a
+   * confirmation. They are the evidence that a click opened something even
+   * when that first step has no fields to fill (LinkedIn's resume step). */
+  function visibleDialogs() {
+    const out = [];
+    for (const root of collectRoots()) {
+      let nodes = [];
+      try { nodes = root.querySelectorAll('[role="dialog"], dialog, .artdeco-modal, [aria-modal="true"]'); } catch (_) { continue; }
+      for (const el of nodes) if (isVisible(el)) out.push(el);
+    }
+    return out;
+  }
+
+  function hasOpenDialog() {
+    return visibleDialogs().length > 0;
+  }
+
+  /*
+   * Visible form fields only.
+   *
+   * `JafActions.counts()` counts every input in the DOM, including a header
+   * search box and any hidden application modal. That made "did the form open?"
+   * true the instant Apply was clicked on a listing, so an external Apply (which
+   * opens the employer site in a new tab) was never handed off. Two visible
+   * fields is the smallest thing that is really a form step.
+   */
+  function visibleFieldCount() {
+    let n = 0;
+    for (const root of collectRoots()) {
+      let nodes = [];
+      try { nodes = root.querySelectorAll('input:not([type="hidden"]), select, textarea'); } catch (_) { continue; }
+      for (const el of nodes) {
+        if (el && !el.disabled && isVisible(el)) n++;
+      }
+    }
+    return n;
+  }
+
+  /*
+   * Already applied? On LinkedIn the Apply button is replaced by a status line
+   * ("Applied 2 days ago") and the posting is not open any more. Clicking into
+   * that would only file a bogus failure, so it is detected and skipped.
+   */
+  function detectAlreadyApplied() {
+    const roots = collectRoots();
+    for (const root of roots) {
+      let nodes = [];
+      try {
+        nodes = root.querySelectorAll('[class*="post-apply-timeline"], .artdeco-inline-feedback__message');
+      } catch (_) { continue; }
+      for (const el of nodes) {
+        if (!isVisible(el)) continue;
+        const t = String(el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (/^(applied|you applied)/.test(t)) return t.slice(0, 120);
+      }
+    }
+    /* The top card's action area turns into "Applied" after a successful send. */
+    let top = null;
+    try { top = document.querySelector('.job-details-jobs-unified-top-card, .jobs-unified-top-card'); } catch (_) {}
+    if (top) {
+      let nodes = [];
+      try { nodes = top.querySelectorAll('button, [class*="applied" i]'); } catch (_) {}
+      for (const el of nodes) {
+        if (!isVisible(el)) continue;
+        const t = (ownText(el) || String(el.getAttribute && el.getAttribute('aria-label') || '')).toLowerCase();
+        if (/^applied\b/.test(t)) return t.slice(0, 120);
+      }
+    }
+    return '';
+  }
+
+  /* A confirmation after Submit. Worded broadly: every board says it
+   * differently, and a missed confirmation must never be reported as sent. */
+  const SUBMITTED_RE = /application\s+(?:was\s+|has\s+been\s+|is\s+now\s+|successfully\s+)?(?:sent|submitted|received)|thanks?\s+(?:you\s+)?for\s+(?:your\s+application|applying)|successfully\s+applied|you(?:'ve| have)\s+applied/i;
+
+  function submissionConfirmed() {
+    const bits = [];
+    for (const dlg of visibleDialogs()) bits.push(String(dlg.textContent || ''));
+    try {
+      const nodes = document.querySelectorAll('h1, h2, h3, [role="alert"], .artdeco-inline-feedback__message, [class*="success" i], [class*="confirmation" i]');
+      for (const el of nodes) bits.push(String(el.textContent || ''));
+    } catch (_) {}
+    return SUBMITTED_RE.test(bits.join(' ').replace(/\s+/g, ' '));
+  }
+
+  /* Close the "application sent" dialog so the tab is left in a clean state. */
+  async function dismissConfirmation() {
+    for (const dlg of visibleDialogs()) {
+      let nodes = [];
+      try { nodes = dlg.querySelectorAll('button, a[role="button"]'); } catch (_) {}
+      for (const btn of nodes) {
+        const t = labelText(btn) || interactiveText(btn);
+        if (/(dismiss|done|got it|close)/.test(t) && !/cancel|back/.test(t)) {
+          clickElement(btn);
+          await sleep(400);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /*
+   * "You're leaving this site" prompt. LinkedIn shows one for external apply
+   * before opening the employer page in a new tab; its Continue button is the
+   * only way that tab ever appears.
+   */
+  function clickLeaveInterstitial() {
+    for (const dlg of visibleDialogs()) {
+      const text = String(dlg.textContent || '').toLowerCase();
+      if (!/leaving|external site|leave this site/.test(text)) continue;
+      let nodes = [];
+      try { nodes = dlg.querySelectorAll('button, a[role="button"], a'); } catch (_) {}
+      for (const btn of nodes) {
+        const t = labelText(btn) || interactiveText(btn);
+        if (/(continue|proceed|go to site|apply)/.test(t) && !/cancel|back/.test(t)) {
+          clickElement(btn);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /* The postings on this page (a results list) — read-only. */
+  function collectJobs() {
+    const url = location.href;
+    const board = JB.boardFor(url);
+    let cards = [];
+    let error = '';
+    let probe = null;
+    try {
+      cards = JB.jobsFromSearchDocument(document, url);
+      /* Counts of what the page holds, so the popup can say whether the list
+       * is missing or present in a shape the parser does not recognise. */
+      probe = JB.searchProbe(document);
+    } catch (e) {
+      error = e && e.message ? e.message : String(e);
+    }
+    return {
+      ok: !error,
+      error,
+      url,
+      host: location.hostname,
+      board: board.id,
+      searchPage: JB.isSearchResults(url),
+      cards,
+      count: cards.length,
+      probe,
+    };
+  }
+
+  /*
+   * Load the whole results list before reading it.
+   *
+   * LinkedIn (and Indeed) render a virtualised list: only the cards near the
+   * viewport exist in the DOM, so reading straight away finds 5-7 postings and
+   * silently misses the rest of the page. Scrolling the LIST container until the
+   * card count stops growing is what the mature auto-apply tools do before they
+   * dedupe and apply; without it "read the postings" only means "read the first
+   * screenful". Bounded, and silent when the page does not scroll (a short list
+   * or a fixture).
+   */
+  async function expandJobs(opts) {
+    const o = opts || {};
+    const maxPasses = Math.max(1, Math.min(12, Number(o.passes) || 6));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const count = () => {
+      try {
+        return JB.jobsFromSearchDocument(document, location.href).length;
+      } catch (_) {
+        return 0;
+      }
+    };
+    /* The list scrolls inside its own element on LinkedIn, not the window. */
+    const scroller = () => {
+      let node = null;
+      try {
+        node = document.querySelector(
+          '.jobs-search-results-list, [class*="scaffold-layout__list"], [class*="jobs-search-results"], main ul, main ol'
+        );
+      } catch (_) {}
+      if (!node) return null;
+      for (let el = node; el && el !== document.body; el = el.parentElement) {
+        if (el.scrollHeight - el.clientHeight > 40) return el;
+      }
+      return node;
+    };
+
+    let last = count();
+    for (let i = 0; i < maxPasses; i++) {
+      const at = scroller();
+      try {
+        if (at) at.scrollBy(0, Math.max(400, Math.round((at.clientHeight || 600) * 0.9)));
+        else window.scrollBy(0, Math.max(400, Math.round((window.innerHeight || 600) * 0.9)));
+      } catch (_) {}
+      await wait(320 + i * 80);
+      const now = count();
+      /* Two passes with no new card means the list is fully loaded (or this
+       * page does not scroll at all) — stop instead of spinning. */
+      if (now === last && i >= 1) break;
+      last = Math.max(last, now);
+    }
+    return { ok: true, cards: count() };
+  }
+
   function collectRoots() {
     const roots = [document];
     // Open shadow roots (many ATS components) — one level is enough in practice.
@@ -220,7 +447,11 @@
   }
 
   function findByText(hints, roots) {
-    const tags = ['button', 'a', 'input', 'div[role="button"]', 'span[role="button"]'];
+    const tags = [
+      'button', 'a', 'input',
+      'div[role="button"]', 'span[role="button"]', '[role="button"]', '[role="link"]',
+      'input[type="submit"]', 'input[type="button"]',
+    ];
     for (const hint of hints || []) {
       const needle = String(hint).toLowerCase();
       for (const root of roots) {
@@ -228,7 +459,7 @@
           let nodes = [];
           try { nodes = root.querySelectorAll(tag); } catch (_) { continue; }
           for (const el of nodes) {
-            const t = labelText(el);
+            const t = labelText(el) || interactiveText(el);
             if (!t) continue;
             if (t === needle || t.includes(needle)) {
               if (!isVisible(el)) continue;
@@ -437,10 +668,17 @@
           title: job.title || pageTitle,
           company: job.company || '',
           url: state.url || location.href,
+          /* The posting that sent this tab here (external apply) — the row's own
+           * url is the employer's form, which cannot identify the posting. */
+          jobUrl: job.url || '',
           host: state.host || location.hostname,
           filled: state.filled,
           aiAnswered: state.aiAnswered,
-          notes: 'Submitted by autopilot (mode=full).',
+          /* The submit path knows the real role; the fill path only knows the
+           * page heading, and its row was created first. */
+          authoritative: true,
+          notes: 'Submitted by autopilot (mode=full).'
+            + (job.url && state.url && job.url !== state.url ? ` Posting: ${job.url}` : ''),
         },
       })).catch(() => {});
       pushStep('Logged this application in the tracker', 'ok');
@@ -555,6 +793,57 @@
     return null;
   }
 
+  /*
+   * Ask the background to take over the tab the site just opened.
+   *
+   * Important: this is only called after an Apply click produced no form in
+   * THIS tab. The background proves a new tab exists (openerTabId, or a tab
+   * that did not exist when the run started) before doing anything, so a page
+   * where Apply simply did nothing cannot silently trigger a second run.
+   */
+  async function requestExternalHandoff(mode, waitMs) {
+    const api = globalThis.extApi || globalThis.chrome || globalThis.browser;
+    if (!api || !api.runtime || !api.runtime.sendMessage) {
+      return { ok: false, error: 'no runtime messaging available to follow the new tab' };
+    }
+    try {
+      return await api.runtime.sendMessage({
+        type: 'apply.external',
+        payload: {
+          mode: mode === 'fill-only' ? 'fill-only' : (mode || 'full'),
+          sourceUrl: location.href,
+          clickedAt: Date.now(),
+          waitMs: waitMs || 12000,
+          /* The employer page has no JobPosting metadata of its own — without
+           * this the tracker row for the application is named after whatever
+           * heading the ATS happens to show ("Apply for this role"). */
+          job: state.job ? {
+            title: state.job.title || '',
+            company: state.job.company || '',
+            location: state.job.location || '',
+            url: state.job.url || location.href,
+          } : null,
+        },
+      });
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    }
+  }
+
+  /* Hand off to the employer tab the site opened, if there is one. */
+  async function handoffToExternalTab(mode, waitMs) {
+    const handoff = await requestExternalHandoff(mode, waitMs);
+    if (handoff && handoff.ok) {
+      state.externalTabId = handoff.tabId || null;
+      state.phase = 'external';
+      state.stopReason = `external application opened in a new tab (${handoff.url || 'unknown url'}) — filling and submitting there`;
+      pushStep(`Handed the new tab (${handoff.host || 'employer site'}) to the background — it fills and submits there`, 'ok');
+      return true;
+    }
+    if (handoff && handoff.error) pushStep(`External apply handoff: ${handoff.error}`, 'skip');
+    return false;
+  }
+
   /* -------------------------------- the run -------------------------------- */
 
   async function start(opts) {
@@ -593,6 +882,14 @@
     });
     if (blocked) return refuse(`${host} is on the block list — allow it again from the popup to run here`);
 
+    /* A results list is a queue of postings, not one application. Running
+     * autopilot here used to end in "no Apply control found" and hide the real
+     * path: the search driver (popup → Tabs & Autopilot → Apply to matching
+     * jobs) opens each match as its own page. */
+    if (JB.isSearchResults(url)) {
+      return refuse('this is a job-results list — use "Apply to matching jobs" in the popup so each CV match is opened as its own page');
+    }
+
     const allowed = JB.applyAllowed(ap, board.id);
     if (!allowed.ok && !o.force) {
       return refuse(`${allowed.reason} — remove it from Settings → Autopilot to run here`);
@@ -611,7 +908,10 @@
     pushStep(`Run started on ${board.name} (${host}) · mode=${mode}`);
     /* Keep the captured posting: an application that gets submitted is logged
      * against the real title/company rather than the page's raw <title>. */
-    state.job = await captureJob().catch(() => null);
+    const capturedJob = await captureJob().catch(() => null);
+    /* On an external-apply tab the background passes the posting that sent us
+     * here, so the application is recorded against the real role. */
+    state.job = o.jobContext ? Object.assign({}, capturedJob || {}, o.jobContext) : capturedJob;
 
     /* Hard stop at a sign-in wall (fill-only still works — it touches no button). */
     if (mode !== 'fill-only' && pageHasLoginWall()) {
@@ -653,6 +953,15 @@
 
     if (kind !== 'form') {
       state.phase = 'find-apply';
+      /* Already sent? LinkedIn swaps the Apply button for "Applied 2 days
+       * ago". Clicking there files a fake failure and wastes a run. */
+      const already = detectAlreadyApplied();
+      if (already) {
+        pushStep(`Already applied to this posting (${already})`, 'skip');
+        state.phase = 'done';
+        state.stopReason = 'already applied — nothing to do';
+        return;
+      }
       const found = await findControl('apply', ap);
       if (!found) {
         const msg = 'No Apply control found (selectors + visible text)';
@@ -676,6 +985,9 @@
         await L.recordSelector(state.host, 'apply', found.selector, { success: didChange, failure: !didChange });
       }
       if (!didChange) {
+        /* External apply can open a new tab *without* touching this page's DOM,
+         * so a "dead" click is not failure yet — check for the tab first. */
+        if (mode !== 'fill-only' && await handoffToExternalTab(mode, 4000)) return;
         const msg = `Apply control (${found.selector}) produced no page change`;
         pushStep(msg, 'error');
         await recordError('click-apply', msg, domOutline(40));
@@ -690,7 +1002,22 @@
         return;
       }
       state.phase = 'open-form';
-      const opened = await waitFor(() => pageKind() === 'form' || safeCounts().total > 0, ap.stepTimeoutMs, 250);
+      /* A modal (LinkedIn Easy Apply) is a form even when its first step has
+       * no inputs, so the dialog itself counts as "the form opened". */
+      let opened = await waitFor(() => pageKind() === 'form' || visibleFieldCount() >= 2 || hasOpenDialog(), ap.stepTimeoutMs, 250);
+      if (!opened) {
+        if (clickLeaveInterstitial()) {
+          pushStep('Clicked the "leaving this site" confirmation', 'info');
+          opened = await waitFor(() => pageKind() === 'form' || visibleFieldCount() >= 2 || hasOpenDialog(), 5000, 200);
+        }
+      }
+      if (!opened) {
+        /* External apply: the site opens the employer's form in a NEW tab. A
+         * page script cannot see other tabs, so the background follows the tab
+         * and runs the same autopilot there (fill → Next → Submit). */
+        pushStep('No form in this tab — checking whether the site opened one elsewhere', 'info');
+        if (await handoffToExternalTab(mode, 12000)) return;
+      }
       if (!opened) pushStep('Apply clicked but no form fields appeared yet — continuing anyway', 'skip');
       await humanDelay(ap);
     }
@@ -787,8 +1114,29 @@
         state.stopReason = msg;
         return;
       }
-      /* The Submit click landed — that is a real application, so record it. */
-      if (isSubmit && mode === 'full') await logSubmittedApplication();
+      /*
+       * A clicked Submit is not a sent application: a validation error also
+       * changes the DOM. Only a visible confirmation counts — otherwise the
+       * tracker would record applications that never left the browser.
+       */
+      if (isSubmit && mode === 'full') {
+        const confirmed = await waitFor(() => submissionConfirmed(), 8000, 300);
+        if (confirmed) {
+          await dismissConfirmation();
+          await logSubmittedApplication();
+          state.phase = 'done';
+          state.stopReason = 'application submitted — the site confirmed it';
+          pushStep('Submitted — the site confirmed the application', 'ok');
+          return;
+        }
+        const msg = 'Submit was clicked but no confirmation appeared — check this tab';
+        pushStep(msg, 'error');
+        await recordError('submit', msg, domOutline(30));
+        state.phase = 'awaiting-user';
+        state.awaitingUser = true;
+        state.stopReason = msg;
+        return;
+      }
       await humanDelay(ap);
     }
 
@@ -865,6 +1213,7 @@
       aiAnswered: state.aiAnswered,
       stepIndex: state.stepIndex,
       awaitingUser: state.awaitingUser,
+      externalTabId: state.externalTabId,
       stopReason: state.stopReason,
       durationMs: state.endedAt && state.startedAt ? state.endedAt - state.startedAt : 0,
     };
@@ -887,6 +1236,15 @@
       case 'capture-job':
         captureJob().then((job) => sendResponse({ ok: true, job })).catch((e) => sendResponse({ ok: false, error: String(e) }));
         return true;
+      /* Read the postings on a results page (read-only — nothing is clicked). */
+      case 'collect-jobs':
+        sendResponse(collectJobs());
+        return false;
+      /* Scroll the virtualised results list so every card is in the DOM before
+       * `collect-jobs` reads it. Nothing on the page is clicked. */
+      case 'expand-jobs':
+        expandJobs(msg.payload).then((r) => sendResponse(r)).catch((e) => sendResponse({ ok: false, error: String(e) }));
+        return true;
       default:
         return false;
     }
@@ -901,9 +1259,21 @@
     stop,
     status,
     captureJob,
+    collectJobs,
+    expandJobs,
     pageKind,
     classifyControl,
     // Exposed for tests / debugging from the console.
-    _internal: { domOutline, collectRoots, findByText, ownText, labelText, queryCandidates },
+    _internal: {
+      domOutline,
+      collectRoots,
+      findByText,
+      ownText,
+      labelText,
+      queryCandidates,
+      visibleDialogs,
+      submissionConfirmed,
+      detectAlreadyApplied,
+    },
   };
 })();

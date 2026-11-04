@@ -82,6 +82,20 @@
     </label>
     <p id="ap-hint" class="sub"></p>
 
+    <button id="btn-start-auto" class="primary auto-start" type="button">⚡ Start auto-applying</button>
+    <p class="auto-hint">Reads every open tab, saves the job pages it finds, matches any open results page against your CV, opens those matches (and the saved job pages you don't have open), then applies on each one — one at a time, stopping before Submit unless the mode above says otherwise. Easy Apply is completed on the posting; a normal Apply is followed into the employer tab.</p>
+
+    <section id="search-block" class="search-block" hidden>
+      <div class="run-group">Job search on this page</div>
+      <p id="search-status" class="sub"></p>
+      <label class="check-line"><input type="checkbox" id="search-submit" checked> Submit matched applications for real</label>
+      <div class="btn-row">
+        <button id="btn-preview-matches" type="button">🔎 Preview CV matches</button>
+        <button id="btn-apply-matches" class="primary" type="button">⚡ Apply to matching jobs</button>
+      </div>
+      <div id="match-results" class="run-results" hidden></div>
+    </section>
+
     <div class="btn-row">
       <button id="btn-scan-tabs" class="primary" type="button">🔎 Read all tabs</button>
       <button id="btn-run-all" type="button">🚀 Run on job tabs</button>
@@ -101,6 +115,7 @@
   <script src="../lib/api.js"></script>
   <script src="../lib/schema.js"></script>
   <script src="../lib/storage.js"></script>
+  <script src="../lib/jobboards.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -25,6 +25,7 @@
 
 const { app, BrowserWindow, ipcMain, desktopCapturer, clipboard, screen, shell } = require('electron');
 const path = require('path');
+const { importResume } = require('./lib/resume-import');
 const fs = require('fs');
 const http = require('http');
 const { execFile } = require('child_process');
@@ -289,6 +290,40 @@ function fillAt(x, y, value) {
 
 let bridgeInfo = { running: false, port: BRIDGE_PORT, url: `http://127.0.0.1:${BRIDGE_PORT}`, error: '' };
 
+/*
+ * Console → browser commands.
+ *
+ * The console cannot drive a browser, so "Start auto-applying" here queues ONE
+ * command on the bridge; the extension's service worker polls for it, runs the
+ * same pipeline its popup button runs, and posts the result back. Kept in
+ * memory on purpose: a command that was never picked up is stale by the time
+ * the app restarts, and the store is shared with the extension.
+ */
+let pendingCommand = null;
+let commandResult = null;
+let commandSeq = 0;
+
+function commandState() {
+  return { pending: pendingCommand, result: commandResult };
+}
+
+function notifyCommand() {
+  if (consoleWin && !consoleWin.isDestroyed()) consoleWin.webContents.send('console:command', commandState());
+}
+
+function queueCommand(type, payload) {
+  commandSeq += 1;
+  pendingCommand = {
+    id: 'c' + Date.now().toString(36) + '-' + commandSeq,
+    type,
+    payload: payload || {},
+    queuedAt: Date.now(),
+  };
+  commandResult = null;
+  notifyCommand();
+  return pendingCommand;
+}
+
 function json(res, code, body, extraHeaders) {
   const headers = Object.assign({
     // The extension's calls come from a chrome-extension:// origin, so the
@@ -361,6 +396,45 @@ function startBridge() {
       return json(res, 200, { ok: true, imported, savedAt: Date.now() });
     }
 
+    /* -------- console → extension command channel (see queueCommand) -------- */
+    if (req.method === 'POST' && pathname === '/command') {
+      const raw = await readBody(req);
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch (_) {
+        return json(res, 400, { ok: false, error: 'body was not valid JSON' });
+      }
+      const type = String((body && body.type) || '');
+      if (type !== 'autopilot.start-run') {
+        return json(res, 400, { ok: false, error: `the console only queues "autopilot.start-run" (asked for "${type}")` });
+      }
+      const command = queueCommand(type, (body && body.payload) || {});
+      return json(res, 200, { ok: true, command });
+    }
+
+    /* Polled by the extension's service worker. Returns the same pending command
+     * until a result comes back, so a poll that dies mid-run is not a lost run. */
+    if (req.method === 'GET' && pathname === '/command') {
+      return json(res, 200, { ok: true, command: pendingCommand });
+    }
+
+    if (req.method === 'POST' && pathname === '/command-result') {
+      const raw = await readBody(req);
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch (_) {
+        return json(res, 400, { ok: false, error: 'body was not valid JSON' });
+      }
+      const id = String((body && body.id) || '');
+      const result = (body && body.result) || null;
+      commandResult = { id, at: Date.now(), result, ok: !!(result && result.ok !== false) };
+      if (pendingCommand && (!id || id === pendingCommand.id)) pendingCommand = null;
+      notifyCommand();
+      return json(res, 200, { ok: true });
+    }
+
     return json(res, 404, { ok: false, error: `unknown endpoint ${pathname}` });
   });
 
@@ -399,6 +473,7 @@ function registerIpc() {
     },
     boardIds: JB.BOARDS.map((b) => b.id),
     presets: { text: M.textPresets(), vision: M.visionPresets(), pair: M.pairRecommendation() },
+    command: commandState(),
   }));
 
   ipcMain.handle('console:lessons', async () => ({ lessons: await St.getLessons(), summary: L.summarize(await St.getLessons()) }));
@@ -409,6 +484,15 @@ function registerIpc() {
   ipcMain.handle('console:errors', async () => ({ errors: await St.getErrors() }));
   ipcMain.handle('console:errorResolve', async (e, { host, stage }) => ({ resolved: await St.resolveErrors(host, stage) }));
   ipcMain.handle('console:errorsClear', async () => { await St.clearErrors(); return { ok: true }; });
+
+  /* The console's "Start auto-applying" button — queues the run for the browser
+   * and hands back the current state so the UI can show what is happening. */
+  ipcMain.handle('console:startAutoApply', (e, payload) => ({
+    ok: true,
+    command: queueCommand('autopilot.start-run', payload || {}),
+    state: commandState(),
+  }));
+  ipcMain.handle('console:commandStatus', () => commandState());
 
   ipcMain.handle('console:jobs', async () => ({ jobs: await St.getJobs() }));
   ipcMain.handle('console:jobUpdate', async (e, { id, patch }) => ({ jobs: await St.updateJob(id, patch || {}) }));
@@ -470,6 +554,23 @@ function registerIpc() {
     };
     await St.setProfile(merged);
     return { ok: true, filledBasics: Object.keys(merged.basics || {}).filter((k) => String(merged.basics[k] || '').trim()).length };
+  });
+
+  /* PDF/TXT/MD CV: extract the text for the AI, attach the real file for
+   * upload inputs, and fill contact basics only where they are empty. */
+  ipcMain.handle('console:profileImportFile', async (e, file) => {
+    const current = await St.getProfile();
+    const result = await importResume(current, file);
+    if (!result.ok) return { ok: false, error: result.error };
+    await St.setProfile(result.profile);
+    return {
+      ok: true,
+      chars: result.text.length,
+      pages: result.pages,
+      filled: result.filled,
+      warnings: result.warnings,
+      meta: result.meta,
+    };
   });
 
   ipcMain.handle('console:settings', async () => ({ settings: await St.getSettings() }));
@@ -541,8 +642,18 @@ function registerIpc() {
       else if (res.kind === 'memory') {
         const m = memory.find((x) => x.id === res.memoryId);
         if (m) value = m.value;
+      } else if (res.kind === 'resume') {
+        // A file input cannot be filled with text. Show the imported CV text so
+        // it can be copied into a "paste your resume" box; the renderer offers
+        // Copy (not Fill) for these rows.
+        value = String(profile.resumeText || '');
       }
-      return Object.assign({}, line, { kind: res.kind, profileKey: res.profileKey || null, value });
+      return Object.assign({}, line, {
+        kind: res.kind,
+        profileKey: res.profileKey || null,
+        fileUpload: res.kind === 'resume',
+        value,
+      });
     });
   });
   ipcMain.handle('llm-complete', async (e, payload) => {

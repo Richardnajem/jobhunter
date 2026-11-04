@@ -478,3 +478,43 @@ a:hover { text-decoration: underline; }
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
+
+/* ------------------------ last auto-apply run report ---------------------- */
+
+.auto-report {
+  margin: 0 26px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.auto-report:empty { display: none; }
+.auto-report h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-faint);
+}
+.auto-report .run-line {
+  display: flex;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
+  line-height: 1.45;
+}
+.auto-report .run-line:first-of-type { border-top: 0; }
+.auto-report .run-kind {
+  flex: 0 0 74px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  padding-top: 1px;
+}
+.auto-report .run-title { font-weight: 500; }
+.auto-report .run-why { color: var(--text-dim); }
+.auto-report .run-line.bad .run-kind { color: var(--err); }
+.auto-report .run-line.skip .run-kind { color: var(--warn); }
+.auto-report .run-line.good .run-kind { color: var(--ok); }

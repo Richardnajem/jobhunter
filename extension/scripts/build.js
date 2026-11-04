@@ -39,6 +39,8 @@ const RUNTIME_FILES = [
   'lib/devreload.js',
   'lib/models.js',
   'lib/jobboards.js',
+  'lib/matching.js',
+  'lib/searchurl.js',
   'lib/learning.js',
   'lib/credentials.js',
   'content/content.js',

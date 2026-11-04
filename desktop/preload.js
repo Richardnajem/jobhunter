@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('consoleApi', {
   profileSave: (profile) => ipcRenderer.invoke('console:profileSave', profile),
   profileExport: () => ipcRenderer.invoke('console:profileExport'),
   profileImport: (payload) => ipcRenderer.invoke('console:profileImport', payload),
+  profileImportFile: (file) => ipcRenderer.invoke('console:profileImportFile', file),
 
   reflect: (failure) => ipcRenderer.invoke('console:reflect', failure),
   testLlm: (llm) => ipcRenderer.invoke('console:testLlm', llm),
@@ -53,6 +54,15 @@ contextBridge.exposeInMainWorld('consoleApi', {
 
   bridgeInfo: () => ipcRenderer.invoke('console:bridge'),
   openScreenFill: () => ipcRenderer.invoke('console:openScreenFill'),
+
+  /* Console → browser: queue "start auto-applying" and watch its state. */
+  startAutoApply: (payload) => ipcRenderer.invoke('console:startAutoApply', payload),
+  commandStatus: () => ipcRenderer.invoke('console:commandStatus'),
+  onCommand: (fn) => {
+    const handler = (_e, state) => fn(state);
+    ipcRenderer.on('console:command', handler);
+    return () => ipcRenderer.removeListener('console:command', handler);
+  },
 
   onStoreChanged: (fn) => {
     const handler = (_e, payload) => fn(payload);

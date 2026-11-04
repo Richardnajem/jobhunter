@@ -25,6 +25,7 @@ const TARGET_URL = process.argv[2] && !process.argv[2].startsWith('--')
   ? process.argv[2]
   : 'https://contextlabs.bamboohr.com/careers/186?source=aWQ9MjA%3D';
 const DO_FILL = process.argv.includes('--fill');
+const DO_RUN = process.argv.includes('--run');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -100,7 +101,7 @@ async function main() {
     const sw = await waitForTarget((t) => t.type === 'service_worker' && t.url.includes(extId));
     const swConn = await cdpConnect(sw.webSocketDebuggerUrl);
     await evalIn(swConn, `(async () => {
-      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: ${DO_FILL}, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null } });
+      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: ${DO_FILL}, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null, autopilot: { enabled: ${DO_RUN}, mode: 'fill-and-step', confirmBeforeSubmit: true, maxSteps: 8, answerQuestions: true, skipSensitive: true, delayMinMs: 120, delayMaxMs: 260 } } });
       return true;
     })()`);
 
@@ -130,7 +131,7 @@ async function main() {
     }
 
     // Field state in the top document + same-origin iframes via the widget's own bridge
-    const probe = await evalIn(pg, `(async () => {
+    const PROBE = `(async () => {
       const out = { frames: 0, inputs: 0, filled: 0, samples: [] };
       const inspect = (doc) => {
         for (const el of doc.querySelectorAll('input, textarea, select')) {
@@ -147,7 +148,8 @@ async function main() {
         try { inspect(f.contentDocument); out.frames++; } catch (_) { out.crossOrigin = (out.crossOrigin || 0) + 1; }
       }
       return out;
-    })()`).catch((e) => ({ error: String(e) }));
+    })()`;
+    const probe = await evalIn(pg, PROBE).catch((e) => ({ error: String(e) }));
 
     if (probe && !probe.error) {
       console.log(`\nFrames scanned:   ${probe.frames}${probe.crossOrigin ? ' (+' + probe.crossOrigin + ' cross-origin, handled via frame bridge)' : ''}`);
@@ -159,6 +161,48 @@ async function main() {
           console.log(`   <${s.tag.toLowerCase()}${s.type ? ' type=' + s.type : ''}${s.id ? ' id=' + s.id : ''}${s.name ? ' name=' + s.name : ''}> ${s.value ? 'value="' + s.value + '"' : '(empty)'}`);
         }
       }
+    }
+
+    /* --run: the real production path — the service worker drives the live tab
+     * through the autopilot exactly like the popup does. fill-and-step stops at
+     * the review screen, so nothing is ever submitted from this tool. */
+    if (DO_RUN) {
+      console.log('\n▶  Autopilot (fill-and-step) on the live page…');
+      const record = await evalIn(swConn, `(async () => {
+        const host = ${JSON.stringify(new URL(TARGET_URL).host)};
+        const tabs = await chrome.tabs.query({});
+        const tab = tabs.find((t) => (t.url || '').includes(host));
+        if (!tab) return { ok: false, error: 'the live tab was not found' };
+        try {
+          return await chrome.tabs.sendMessage(tab.id, { type: 'autopilot-start', payload: { mode: 'fill-and-step' } });
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        }
+      })()`).catch((e) => ({ ok: false, error: String(e) }));
+
+      const r = record || {};
+      console.log(`   ok:          ${r.ok ? '✅' : '❌'}`);
+      console.log(`   filled:      ${r.filled != null ? r.filled : '-'}`);
+      console.log(`   aiAnswered:  ${r.aiAnswered != null ? r.aiAnswered : '-'}`);
+      console.log(`   steps:       ${Array.isArray(r.steps) ? r.steps.length : '-'}`);
+      console.log(`   awaiting:    ${r.awaitingUser ? 'yes (review screen)' : 'no'}`);
+      if (r.phase) console.log(`   phase:       ${r.phase}`);
+      if (r.stopReason) console.log(`   stopReason:  ${r.stopReason}`);
+      if (r.error) console.log(`   error:       ${r.error}`);
+      if (Array.isArray(r.steps)) {
+        for (const s of r.steps.slice(-12)) {
+          console.log('   step: ' + String(typeof s === 'string' ? s : (s && (s.detail || s.note || s.action || JSON.stringify(s)))).slice(0, 180));
+        }
+      }
+
+      const after = await evalIn(pg, PROBE).catch((e) => ({ error: String(e) }));
+      if (after && !after.error) {
+        console.log(`\nAfter the run: ${after.filled}/${after.inputs} text inputs hold a value`);
+        for (const s of after.samples || []) {
+          console.log(`   <${s.tag.toLowerCase()}${s.type ? ' type=' + s.type : ''}${s.id ? ' id=' + s.id : ''}${s.name ? ' name=' + s.name : ''}> ${s.value ? 'value="' + s.value + '"' : '(empty)'}`);
+        }
+      }
+      global.__liveRecord = r;
     }
 
     // Extension's own explanation of what it did / skipped

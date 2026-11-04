@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Apply — Acme Careers</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; max-width: 680px; }
+    .step { display: none; }
+    .step.active { display: block; }
+    label { display: block; margin: 12px 0; }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="number"],
+    select, textarea { display: block; margin-top: 4px; padding: 6px; width: 100%; }
+    .radios label { display: inline-block; margin-right: 18px; }
+    button { padding: 8px 14px; margin-right: 8px; }
+    .muted { color: #666; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <!--
+    The employer's own application, as a real one behaves: several steps, a
+    screening questionnaire, a review screen, then Submit. The extension has to
+    click through every step to actually apply — a single-page form would let a
+    half-finished engine look successful.
+
+    Counters the E2E reads:
+      window.__steps   step names that were actually shown
+      window.__filled  fields carrying a value at submit time
+      window.__submits number of submits
+      window.__consent whether the optional privacy checkbox got ticked
+      window.__done    whether the confirmation is visible
+  -->
+  <h1>Apply for this role</h1>
+  <p class="muted">Acme Careers — Regional Account Manager</p>
+
+  <form id="app-form" novalidate>
+    <!-- Step 1: contact -->
+    <section class="step active" data-step="contact" id="step-contact">
+      <h2>1. Your details</h2>
+      <label>Full name <input type="text" name="fullName" id="full-name" autocomplete="name"></label>
+      <label>Email <input type="email" name="email" id="email" autocomplete="email"></label>
+      <label>Phone <input type="tel" name="phone" id="phone" autocomplete="tel"></label>
+      <label>Resume <input type="file" name="resume" id="resume"></label>
+      <button type="button" id="next-1">Next</button>
+    </section>
+
+    <!-- Step 2: the screening questionnaire -->
+    <section class="step" data-step="screening" id="step-screening">
+      <h2>2. A few questions</h2>
+      <label>Are you authorised to work in the UAE?
+        <select name="workAuthorisation" id="work-auth">
+          <option value="">Select…</option>
+          <option>Yes</option>
+          <option>No</option>
+        </select>
+      </label>
+      <div class="radios">
+        <span>Do you have a valid UAE driving licence?</span>
+        <label><input type="radio" name="licence" value="Yes" id="licence-yes"> Yes</label>
+        <label><input type="radio" name="licence" value="No" id="licence-no"> No</label>
+      </div>
+      <label>Years of relevant experience <input type="number" name="years" id="years" min="0" max="50"></label>
+      <label>Why are you a good fit? <textarea name="note" id="note" rows="3"></textarea></label>
+      <label class="muted" style="font-weight:normal">
+        <input type="checkbox" name="privacy" id="privacy"> I agree to the privacy policy (optional)
+      </label>
+      <button type="button" id="back-2">Back</button>
+      <button type="button" id="next-2">Continue</button>
+    </section>
+
+    <!-- Step 3: review -->
+    <section class="step" data-step="review" id="step-review">
+      <h2>3. Review and submit</h2>
+      <p class="muted" id="review-summary">Check your answers, then submit.</p>
+      <button type="button" id="back-3">Back</button>
+      <button type="submit" id="send">Submit application</button>
+    </section>
+  </form>
+
+  <div id="done" style="display:none">
+    <h2>Thank you for applying — your application was received.</h2>
+    <p class="muted" id="done-summary"></p>
+  </div>
+
+  <script>
+    window.__steps = ['contact']; // the first step is rendered, not "shown"
+    window.__filled = 0;
+    window.__submits = 0;
+    window.__consent = false;
+    window.__done = false;
+
+    var ORDER = ['contact', 'screening', 'review'];
+    var current = 'contact';
+
+    function show(step) {
+      current = step;
+      if (window.__steps.indexOf(step) === -1) window.__steps.push(step);
+      ['contact', 'screening', 'review'].forEach(function (name) {
+        document.getElementById('step-' + name).classList.toggle('active', name === step);
+      });
+      if (step === 'review') {
+        var name = (document.getElementById('full-name').value || '').trim();
+        var email = (document.getElementById('email').value || '').trim();
+        document.getElementById('review-summary').textContent =
+          (name || 'No name') + ' · ' + (email || 'no email') + ' — review complete, ready to send.';
+      }
+      window.scrollTo(0, 0);
+    }
+
+    /* Any "next" walks forward one step; Back walks back. */
+    document.getElementById('next-1').addEventListener('click', function () { show('screening'); });
+    document.getElementById('next-2').addEventListener('click', function () { show('review'); });
+    document.getElementById('back-2').addEventListener('click', function () { show('contact'); });
+    document.getElementById('back-3').addEventListener('click', function () { show('screening'); });
+
+    document.getElementById('app-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (current !== 'review') return; // a submit from a form step is not a send
+      var fields = [].slice.call(document.querySelectorAll('#app-form input, #app-form select, #app-form textarea'));
+      window.__filled = fields.filter(function (el) {
+        if (el.type === 'checkbox' || el.type === 'radio') return el.checked;
+        if (el.type === 'file') return !!(el.files && el.files.length);
+        return String(el.value || '').trim().length > 0;
+      }).length;
+      window.__consent = document.getElementById('privacy').checked;
+      window.__submits++;
+      window.__done = true;
+      document.getElementById('app-form').style.display = 'none';
+      document.getElementById('done').style.display = '';
+      document.getElementById('done-summary').textContent =
+        window.__submits + ' submit · ' + window.__filled + ' fields · steps: ' + window.__steps.join(' → ');
+    });
+
+    window.__resultsReady = true;
+  </script>
+</body>
+</html>

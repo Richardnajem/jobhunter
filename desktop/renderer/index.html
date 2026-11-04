@@ -34,12 +34,18 @@
           <p id="view-sub" class="sub"></p>
         </div>
         <div class="grow"></div>
+        <button id="btn-auto-apply" class="primary" type="button"
+          title="Reads every open job tab in the browser, opens the saved job pages you don't have open, then applies on each one — stopping before Submit unless the mode is 'full'">⚡ Start auto-applying</button>
+        <span id="auto-status" class="chip" hidden></span>
         <div class="search">
           <span class="ico">⌕</span>
           <input id="search" type="search" placeholder="Filter this view…" autocomplete="off">
         </div>
         <span id="status" class="chip"></span>
       </header>
+      <!-- What the last auto-apply run did, tab by tab. A count alone ("9
+           failed") cannot be acted on; the reason for each tab can. -->
+      <section id="auto-report" class="auto-report" hidden></section>
       <section id="view" class="view"></section>
     </main>
   </div>

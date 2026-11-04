@@ -53,7 +53,7 @@ function check(name, cond, extra) {
 /* ------------------------- tiny static file server ------------------------- */
 
 function startSiteServer() {
-  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.pdf': 'application/pdf' };
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(String(req.url || '/').split('?')[0]).replace(/^\/+/, '');
     const file = path.join(ROOT, rel);
@@ -444,6 +444,11 @@ async function main() {
       const plainUrl = `http://127.0.0.1:${SITE_PORT}/demo/demo-form.html`;
       await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(plainUrl)}`, { method: 'PUT' });
       await waitForTarget((t) => t.type === 'page' && t.url.includes('demo-form.html'), 15000);
+      /* ...and a PDF tab: an ordinary https tab no content script can enter. It
+       * used to be queued and reported as a failure with no explanation. */
+      const pdfUrl = `http://127.0.0.1:${SITE_PORT}/${FIXTURES}/sample.pdf`;
+      await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(pdfUrl)}`, { method: 'PUT' });
+      await waitForTarget((t) => t.type === 'page' && t.url.includes('sample.pdf'), 15000);
       await sleep(1800);
 
       /* Ask for the run from a page's isolated world — the same way the popup
@@ -485,12 +490,20 @@ async function main() {
        */
       check('every skipped tab comes back with a named reason for its own site',
         Array.isArray(res.skipped) && res.skipped.length >= 1 && res.skipped.every(
-          (s) => /not recognized|not a job/i.test(s.reason || '') && (!s.host || String(s.reason).includes(s.host))
+          (s) => /not recognized|not a job|cannot be scripted/i.test(s.reason || '') && (!s.host || String(s.reason).includes(s.host))
         ),
         res.skipped);
       const plainSkip = (res.skipped || []).find((s) => s.host === '127.0.0.1');
       check('the non-job fixture tab is skipped with its reason',
         !!plainSkip && /not recognized|not a job/i.test(plainSkip.reason || ''), res.skipped);
+      /* A PDF tab is never driven and never reported as a failure. Chrome's own
+       * viewer rewrites the tab URL to a chrome-extension:// page, so it is
+       * filtered before the queue; a direct .pdf link is skipped as unscriptable
+       * (lib/jobboards.js isScriptableUrl, unit-tested). */
+      const pdfRan = (res.results || []).find((r) => /\.pdf/i.test(String(r.url || '')));
+      const pdfFailed = (res.results || []).find((r) => r.ok === false && /sample\.pdf/i.test(String(r.url || '')));
+      check('the PDF tab is not driven', !pdfRan, pdfRan && pdfRan.error);
+      check('the PDF tab is never reported as a failed run', !pdfFailed, pdfFailed);
 
       const state1 = await pageState(first.conn);
       check('first job tab never submitted', state1.submits === 0, state1.submits);

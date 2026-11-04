@@ -53,7 +53,47 @@
       skipSensitive: true,            // never touch passwords/SSN/card/agreement
       scanAllTabs: true,              // include every tab in "read all tabs"
       maxTabsPerRun: 10,              // cap for one run-all pass
-      boards: { allow: [], block: [] } // board ids from lib/jobboards.js; empty = all
+      openSavedTabs: true,            // "Start auto-applying" opens saved job pages that aren't open
+      maxOpenPerRun: 3,               // …but never more than this many at once
+      boards: { allow: [], block: [] }, // board ids from lib/jobboards.js; empty = all
+      // A job-SEARCH page (LinkedIn results, Indeed results…) is a list, not an
+      // application. These settings turn that list into a queue: every posting
+      // whose title/description matches the saved CV is opened and applied to.
+      // Matching lives in lib/matching.js; unlike autopilot this is on by default
+      // because it only ever acts after an explicit button press.
+      search: {
+        enabled: true,
+        autoSubmit: true,             // matched applications are actually sent
+        minScore: 50,                 // 0-100; title match + seniority + CV keywords
+        maxJobsPerRun: 8,             // safety cap on postings taken from one search page
+        families: [],                 // lib/matching.js family ids; empty = all defaults
+        extraKeywords: [],            // e.g. "community management" — extra title matches
+        excludeKeywords: ['intern', 'internship', 'trainee', 'apprentice', 'unpaid', 'volunteer'],
+        /*
+         * One page, page 1 (lib/searchurl.js). With this on, "Start
+         * auto-applying" opens ONE results page — the search below, forced to
+         * page 1 — instead of a tab per saved posting, then works that list job
+         * by job: one posting tab at a time, closed again when the run is done
+         * with it. Turn it off to go back to opening saved job pages.
+         *
+         * The filters are the URL parameters LinkedIn's jobs page writes for
+         * its own filter chips; empty/`any` means "not filtered".
+         */
+        openSearchPage: true,
+        keywords: 'director or executive or manager or senior',
+        location: 'United Arab Emirates',
+        geoId: '',                    // numeric id from a real URL; overrides the label
+        postedWithin: 'day',          // any | hour | day | week | month (r86400 = past 24 hours)
+        experience: [3, 4, 5, 6],     // 1 internship … 6 executive (f_E)
+        jobTypes: [],                 // full-time, part-time, contract, … (f_JT)
+        workplace: [],                // onsite, remote, hybrid (f_WT)
+        industries: [],               // LinkedIn industry ids (f_I) — paste from a real URL
+        easyApply: true,              // f_AL
+        under10Applicants: true,      // f_EA
+        inNetwork: true,              // f_JIYN — needs a signed-in account
+        extraParams: '',              // e.g. "f_VJ=true" — copied verbatim
+        newestFirst: true,            // sortBy=DD
+      }
     },
     // Learning: turn autopilot failures into per-site lessons (lib/learning.js).
     learning: {
@@ -362,11 +402,21 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     if (dup) {
       dup.filled = Math.max(Number(dup.filled) || 0, Number(entry.filled) || 0);
       dup.aiAnswered = Math.max(Number(dup.aiAnswered) || 0, Number(entry.aiAnswered) || 0);
-      if (entry.company && !dup.company) dup.company = String(entry.company).slice(0, 200);
-      if (entry.title && (!dup.title || dup.title === 'Untitled position')) {
+      if (entry.company && (!dup.company || entry.authoritative)) dup.company = String(entry.company).slice(0, 200);
+      /*
+       * The fill path logs an application the moment it fills a form, and the
+       * only name it has is the page heading ("Apply for this role"). The submit
+       * path knows the real posting, so when it says it is authoritative it wins
+       * — otherwise the tracker shows the employer's form title, not the job.
+       */
+      if (entry.title && (entry.authoritative || !dup.title || dup.title === 'Untitled position')) {
         dup.title = String(entry.title).trim().slice(0, 300) || dup.title;
       }
       if (entry.notes) dup.notes = String(entry.notes).slice(0, 2000);
+      /* The posting this application belongs to. An external apply's row is
+       * keyed on the employer's URL, so without this there is no way to know
+       * which posting was already applied to. */
+      if (entry.jobUrl) dup.jobUrl = String(entry.jobUrl).slice(0, 800);
       dup.updatedAt = Date.now();
       await set({ tracker: list });
       return list;
@@ -377,6 +427,9 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
       title: String(entry.title || '').trim() || 'Untitled position',
       company: String(entry.company || '').trim().slice(0, 200),
       url: String(entry.url || '').slice(0, 500),
+      /* The posting (LinkedIn/Indeed URL) even when the form that was submitted
+       * lives on the employer's site. Dedupe and "already applied" read this. */
+      jobUrl: String(entry.jobUrl || '').slice(0, 800),
       host: String(entry.host || '').slice(0, 200),
       filled: Number(entry.filled) || 0,
       aiAnswered: Number(entry.aiAnswered) || 0,
@@ -688,11 +741,35 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return Array.isArray(r.jobs) ? r.jobs : [];
   }
 
+  /*
+   * One identity per posting. LinkedIn carries tracking params per click
+   * (?companyName=, ?trackingId=, ?eBP=), so the same posting saved twice had
+   * two rows — and "open the saved pages I don't have open" opened it twice.
+   * A results page is not a posting at all and must never be stored: reopening
+   * it later produces a mystery tab stuck on "No results found".
+   */
+  function jobUrlKeyFor(url) {
+    const JB = globalThis.JobBoards;
+    if (JB && typeof JB.jobUrlKey === 'function') return JB.jobUrlKey(url);
+    return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+  }
+
+  function isResultsPage(url) {
+    const JB = globalThis.JobBoards;
+    return !!(JB && typeof JB.isSearchResults === 'function' && JB.isSearchResults(url));
+  }
+
   async function saveJob(job) {
     const j = job || {};
-    const url = String(j.url || '').slice(0, 800);
+    /* Storing a search URL as a job is what made a later run open a random
+     * "No results found" tab: refuse it at the door. */
+    if (isResultsPage(j.url)) return getJobs();
+    const JB = globalThis.JobBoards;
+    const canonical = JB && typeof JB.canonicalJobUrl === 'function' ? JB.canonicalJobUrl(j.url) : String(j.url || '');
+    const url = String(canonical || '').slice(0, 800);
     const list = await getJobs();
-    const existing = url ? list.find((x) => x.url === url) : null;
+    const key = jobUrlKeyFor(url);
+    const existing = url ? list.find((x) => jobUrlKeyFor(x.url) === key) : null;
     if (existing) {
       Object.assign(existing, {
         title: j.title || existing.title,
@@ -735,6 +812,39 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     const list = (await getJobs()).filter((x) => x.id !== id);
     await set({ jobs: list });
     return list;
+  }
+
+  /*
+   * Remove stored rows that are not postings (old results pages saved by an
+   * earlier build), and collapse duplicates that differ only by tracking
+   * params. Read-only callers see the cleaned list; nothing else is touched.
+   * Returns { removed, merged } so the caller can say what it did.
+   */
+  async function pruneSavedJobs() {
+    const list = await getJobs();
+    const keep = [];
+    const byKey = new Map();
+    let removed = 0;
+    let merged = 0;
+
+    for (const job of list) {
+      const url = String((job && job.url) || '');
+      if (!url || isResultsPage(url)) { removed++; continue; }
+      const key = jobUrlKeyFor(url);
+      const seen = byKey.get(key);
+      if (seen) {
+        /* Keep the row with the most information, newest wins on ties. */
+        const richer = (job.title && !seen.title) || (job.company && !seen.company);
+        if (richer) Object.assign(seen, job, { id: seen.id });
+        merged++;
+        continue;
+      }
+      byKey.set(key, job);
+      keep.push(job);
+    }
+
+    if (removed || merged) await set({ jobs: keep });
+    return { removed, merged };
   }
 
   async function clearJobs() {
@@ -878,6 +988,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     saveJob,
     updateJob,
     deleteJob,
+    pruneSavedJobs,
     clearJobs,
     getTabRuns,
     appendTabRun,
