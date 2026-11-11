@@ -290,3 +290,28 @@ test('totalExperienceYears: merges overlapping jobs', () => {
   const years = D.totalExperienceYears(BOOL_PROFILE);
   assert.ok(years > 3, 'expected > 3 years, got ' + years);
 });
+
+/* ── Answers derived from the CV, not stored in basics ── */
+
+test('resolveProfileValue: years of experience comes from the work history', () => {
+  const profile = {
+    basics: {},
+    experiences: [
+      { title: 'Engineer', company: 'A', startDate: '2018-01', endDate: '2020-01' },
+      { title: 'Senior Engineer', company: 'B', startDate: '2020-01', endDate: '2022-01' },
+    ],
+  };
+  assert.equal(D.resolveProfileValue('yearsExperience', profile), '4');
+});
+
+test('resolveProfileValue: a stored answer wins, and one undated role still counts', () => {
+  assert.equal(D.resolveProfileValue('yearsExperience', { basics: { yearsExperience: '12' } }), '12');
+  assert.equal(D.resolveProfileValue('yearsExperience', { basics: {}, experiences: [{ title: 'x' }] }), '1');
+  assert.equal(D.resolveProfileValue('yearsExperience', { basics: {}, experiences: [] }), '');
+});
+
+test('resolveProfileValue: nationality falls back to country, never to the work-authorization flag', () => {
+  assert.equal(D.resolveProfileValue('nationality', { basics: { nationality: 'Lebanese' } }), 'Lebanese');
+  assert.equal(D.resolveProfileValue('nationality', { basics: { country: 'United Arab Emirates' } }), 'United Arab Emirates');
+  assert.equal(D.resolveProfileValue('nationality', { basics: { citizenship: 'Yes' } }), '');
+});

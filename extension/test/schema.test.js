@@ -58,7 +58,9 @@ test('autocomplete attribute is a strong signal', () => {
 test('questions are detected as questions, not profile fields', () => {
   assert.equal(classify('Why do you want to work here?').kind, 'question');
   assert.equal(classify('Tell us about yourself').kind, 'question');
-  assert.equal(classify('How many years of experience do you have?').kind, 'question');
+  // NOT "How many years of experience…": that one is answerable from the CV
+  // now (yearsExperience), so it is deliberately a profile field.
+  assert.equal(classify('What would you change about our product?').kind, 'question');
   assert.equal(classify('Describe a challenge you overcame').kind, 'question');
 });
 
@@ -73,11 +75,19 @@ test('authorization question with strong phrase stays a profile field', () => {
 
 test('memory matching reuses previously answered questions', () => {
   const memory = [
-    { id: 'm1', labelKey: 'how many years of experience do you have', label: 'How many years of experience do you have?', value: '5 years' },
+    { id: 'm1', labelKey: 'greatest strength', label: 'What is your greatest strength?', value: 'Problem solving' },
   ];
-  const res = classify('Years of experience?', '', memory);
+  const res = classify('What is your greatest strength?', '', memory);
   assert.equal(res.kind, 'memory');
   assert.equal(res.memoryId, 'm1');
+});
+
+test('a field the CV can answer wins over a remembered answer', () => {
+  const memory = [
+    { id: 'm1', labelKey: 'how many years of experience do you have', label: 'How many years of experience do you have?', value: '5 years' },
+  ];
+  // The remembered text is unverified; the work history is a fact.
+  assert.equal(classify('Years of experience?', '', memory).profileKey, 'yearsExperience');
 });
 
 test('memory does not override a strong profile match', () => {
@@ -138,4 +148,62 @@ test('bestMemoryFor does NOT match random keywords from a different question', (
   const hit2 = S.bestMemoryFor('Please describe your notice period in detail', memory);
   assert.ok(hit2);
   assert.equal(hit2.value, 'One month');
+});
+/* ── Fields the dictionary used to miss (identity, entitlement, activity) ── */
+
+test('profile fields: identity and entitlement', () => {
+  assert.equal(classify('Middle name').profileKey, 'middleName');
+  assert.equal(classify('Nationality').profileKey, 'nationality');
+  assert.equal(classify('Country of citizenship').profileKey, 'nationality');
+  assert.equal(classify('Date of birth').profileKey, 'dateOfBirth');
+  assert.equal(classify('DOB').profileKey, 'dateOfBirth');
+  assert.equal(classify('Marital status').profileKey, 'maritalStatus');
+  assert.equal(classify('Do you have a valid driving licence?').profileKey, 'drivingLicense');
+  assert.equal(classify('Security clearance level').profileKey, 'securityClearance');
+});
+
+test('profile fields: activity and preferences', () => {
+  assert.equal(classify('Willing to relocate').profileKey, 'relocation');
+  assert.equal(classify('Preferred shift').profileKey, 'shiftPreference');
+  assert.equal(classify('Willing to travel').profileKey, 'travel');
+  assert.equal(classify('Professional memberships').profileKey, 'memberships');
+  assert.equal(classify('Awards and honours').profileKey, 'awards');
+  assert.equal(classify('Volunteering').profileKey, 'volunteering');
+  assert.equal(classify('Hobbies and interests').profileKey, 'hobbies');
+});
+
+test('years of experience is a numeric field, not an unanswerable question', () => {
+  const q = classify('How many years of experience do you have?');
+  assert.equal(q.kind, 'profile');
+  assert.equal(q.profileKey, 'yearsExperience');
+  assert.equal(classify('Years of experience').profileKey, 'yearsExperience');
+  assert.equal(classify('Total years of work experience *').profileKey, 'yearsExperience');
+});
+
+test('question detection: conditional follow-ups and prompts', () => {
+  assert.equal(classify('If yes, please explain').kind, 'question');
+  assert.equal(classify('Please specify').kind, 'question');
+  assert.equal(classify('Reason for leaving').kind, 'question');
+  assert.equal(classify('Rate your English').kind, 'question');
+  assert.equal(classify('Do you have any questions for us').kind, 'question');
+});
+
+test('question detection: an auxiliary verb opening is a question without a "?"', () => {
+  assert.equal(S.isQuestionLabel('Do you require sponsorship'), true);
+  assert.equal(S.isQuestionLabel('Are you currently employed'), true);
+  assert.equal(S.isQuestionLabel('Have you worked here before'), true);
+  // A single word is never treated as a sentence question.
+  assert.equal(S.isQuestionLabel('Can'), false);
+  assert.equal(S.isQuestionLabel('Email address'), false);
+});
+
+test('questionKind routes an answer strategy', () => {
+  assert.equal(S.questionKind('Do you require sponsorship?'), 'yesno');
+  assert.equal(S.questionKind('Are you currently employed?'), 'yesno');
+  assert.equal(S.questionKind('How many years of experience do you have?'), 'number');
+  assert.equal(S.questionKind('Number of months in the role'), 'number');
+  assert.equal(S.questionKind('When can you start?'), 'date');
+  assert.equal(S.questionKind('Date of joining'), 'date');
+  assert.equal(S.questionKind('Tell us about a challenge you solved'), 'text');
+  assert.equal(S.questionKind(''), 'text');
 });

@@ -53,6 +53,7 @@
     { key: 'fullName', label: 'Full name', autocomplete: ['name'], keywords: ['full name', 'legal full name', 'legal name', 'your name', 'applicant name', 'name'] },
     { key: 'firstName', label: 'First name', autocomplete: ['given-name'], keywords: ['first name', 'given name', 'preferred first name', 'preferred name', 'forename', 'first'] },
     { key: 'lastName', label: 'Last name', autocomplete: ['family-name'], keywords: ['last name', 'family name', 'surname', 'last'] },
+    { key: 'middleName', label: 'Middle name', autocomplete: ['additional-name'], keywords: ['middle name', 'middle initial', 'middle names'] },
     { key: 'email', label: 'Email', type: 'email', autocomplete: ['email'], keywords: ['email address', 'email', 'e mail', 'e-mail', 'mail address'] },
     { key: 'phone', label: 'Phone', type: 'tel', autocomplete: ['tel', 'tel-national', 'tel-country-code'], keywords: ['phone number', 'telephone number', 'mobile number', 'phone', 'telephone', 'mobile', 'cell', 'contact number'] },
     { key: 'address', label: 'Street address', autocomplete: ['address-line1'], keywords: ['street address', 'personal address', 'home address', 'address line 1', 'address', 'street'] },
@@ -72,7 +73,16 @@
     { key: 'currentSalary', label: 'Current salary', keywords: ['current salary', 'current compensation', 'current pay', 'salary history', 'present salary', 'last drawn salary', 'last salary', 'monthly salary', 'current ctc', 'current package'] },
     { key: 'noticePeriod', label: 'Notice period', keywords: ['notice period', 'notice required'] },
     { key: 'startDate', label: 'Start date / availability', keywords: ['start date', 'available date', 'date available', 'availability date', 'available from', 'earliest start', 'when can you start', 'start working', 'available to start'] },
+    { key: 'yearsExperience', label: 'Years of experience', keywords: ['total years of work experience', 'total years of experience', 'total years', 'total experience', 'years of experience', 'years experience', 'yrs of experience', 'years of work experience', 'years of relevant experience', 'years relevant experience', 'years in the industry', 'how many years'] },
     { key: 'citizenship', label: 'Work authorization', keywords: ['legally authorized to work', 'legally entitled to work', 'authorized to work', 'entitled to work', 'work authorization', 'work authorisation', 'country of employment', 'eligible to work', 'right to work', 'work eligibility', 'citizenship', 'permanent resident'] },
+    { key: 'nationality', label: 'Nationality', keywords: ['nationality', 'country of citizenship', 'citizen of', 'nationality as per passport'] },
+    { key: 'dateOfBirth', label: 'Date of birth', type: 'date', keywords: ['date of birth', 'birth date', 'birthdate', 'birthday', 'dob'] },
+    { key: 'maritalStatus', label: 'Marital status', keywords: ['marital status', 'marital', 'married', 'marriage status'] },
+    { key: 'drivingLicense', label: 'Driving licence', keywords: ['driving license', 'driving licence', "driver's license", 'driver license', 'drivers license', 'valid driving', 'full driving licence'] },
+    { key: 'securityClearance', label: 'Security clearance', keywords: ['security clearance', 'clearance level', 'security vetting', 'police clearance', 'criminal record check', 'background check'] },
+    { key: 'relocation', label: 'Willing to relocate', keywords: ['willing to relocate', 'open to relocation', 'relocation', 'relocate', 'willing to move'] },
+    { key: 'shiftPreference', label: 'Shift preference', keywords: ['shift preference', 'preferred shift', 'shift work', 'night shift', 'rotating shift', 'work shift'] },
+    { key: 'travel', label: 'Willing to travel', keywords: ['willing to travel', 'travel requirement', 'business travel', 'travel for work', 'travel availability'] },
     { key: 'visaSponsorship', label: 'Visa sponsorship', keywords: ['visa sponsorship', 'require visa sponsorship', 'require sponsorship', 'require visa', 'need visa sponsorship', 'sponsorship now or in future', 'sponsorship now or in the future', 'visa required', 'visa status'] },
     { key: 'gender', label: 'Gender', keywords: ['gender', 'sex'] },
     { key: 'veteranStatus', label: 'Veteran status', keywords: ['veteran status', 'veteran', 'military status', 'armed forces'] },
@@ -93,6 +103,10 @@
     { key: 'referral', label: 'Referral contact', keywords: ['referral name', 'referral contact', 'referral', 'employee referral'] },
     { key: 'headline', label: 'Professional title / Headline', keywords: ['headline', 'professional title', 'profile title', 'sub title', 'subtitle'] },
     { key: 'certifications', label: 'Certifications', type: 'textarea', keywords: ['certifications', 'certification', 'licenses', 'certificates', 'accreditations', 'professional certifications'] },
+    { key: 'memberships', label: 'Professional memberships', type: 'textarea', keywords: ['professional memberships', 'memberships', 'professional bodies', 'affiliations', 'chartered member'] },
+    { key: 'awards', label: 'Awards & honours', type: 'textarea', keywords: ['awards', 'honours', 'honors', 'achievements', 'recognitions', 'accomplishments'] },
+    { key: 'volunteering', label: 'Volunteering', type: 'textarea', keywords: ['volunteering', 'volunteer work', 'volunteer experience', 'community service'] },
+    { key: 'hobbies', label: 'Interests & hobbies', type: 'textarea', keywords: ['hobbies', 'hobbies and interests', 'personal interests', 'outside interests'] },
     { key: 'projects', label: 'Projects & Highlights', type: 'textarea', keywords: ['projects and highlights', 'projects', 'key projects', 'project highlights', 'project portfolio', 'major projects', 'notable projects'] },
     { key: 'references', label: 'References', type: 'textarea', keywords: ['references', 'reference name', 'professional references'] },
     { key: 'resumeText', label: 'Paste resume / CV', type: 'textarea', keywords: ['paste your resume', 'paste resume', 'resume text', 'cv text'] },
@@ -139,6 +153,13 @@
     'years of experience', 'years experience', 'please share', 'briefly describe',
     'in a few sentences', 'what interests you', 'what excites you', 'why do want',
     'willing to relocate', 'hybrid or remote', 'preferred shift',
+    // Conditions, follow-ups and prompts that read as instructions, not labels.
+    'if yes', 'if so', 'if applicable', 'if any', 'please specify', 'please provide',
+    'please list', 'please explain', 'please describe', 'please indicate',
+    'in your own words', 'give an example', 'provide an example', 'reason for',
+    'details of', 'which of the following', 'rate your', 'how long', 'how soon',
+    'what date', 'any additional', 'share your', 'your experience with',
+    'do you have any', 'is there anything',
   ];
 
   /* Phrases that mark a field as a terms/agreement control. */
@@ -156,7 +177,33 @@
     if (raw.includes('?')) return true;
     const n = normalizeText(label);
     if (!n) return false;
-    return QUESTION_HINTS.some((h) => n.includes(h));
+    if (QUESTION_HINTS.some((h) => n.includes(h))) return true;
+    // A sentence that OPENS with an auxiliary verb is a question even when the
+    // form forgot the question mark ("Do you require sponsorship" — Taleo,
+    // iCIMS and Workday all ship those). Two words minimum so a bare "Is" or
+    // a field literally named "Can" is not mistaken for one.
+    const words = n.split(' ');
+    return words.length >= 2 && AUX_QUESTION_START.test(n);
+  }
+
+  const AUX_QUESTION_START = /^(do|does|did|are|is|was|were|have|has|had|can|could|will|would|shall|should|may|might|must)\b/;
+
+  /**
+   * What shape of answer a question wants, so the filler can pick the right
+   * strategy (a number box, a date box, a Yes/No group, or free text).
+   *   'yesno'  → Do you…? / Are you…? / Have you…?
+   *   'number' → How many years…, number of months…
+   *   'date'   → When can you start?, available from, date of…
+   *   'text'   → everything else (an AI or memory answer)
+   */
+  function questionKind(label) {
+    const n = normalizeText(label);
+    if (!n) return 'text';
+    if (AUX_QUESTION_START.test(n)) return 'yesno';
+    if (/\b(how many|how much|number of)\b/.test(n)) return 'number';
+    if (/\b(years|months)\b/.test(n) && /\b(experience|worked|working|tenure)\b/.test(n)) return 'number';
+    if (/\bdate of\b/.test(n) || /\bwhen (can|will|are|did|would)\b/.test(n) || /\bavailable from\b/.test(n)) return 'date';
+    return 'text';
   }
 
   /* --------------------------- classification --------------------------- */
@@ -338,6 +385,7 @@
     labelSimilarity,
     isSensitiveLabel,
     isQuestionLabel,
+    questionKind,
     classifyLabel,
     bestMemoryFor,
     bestProfileKeyFor,

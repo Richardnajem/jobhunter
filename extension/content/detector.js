@@ -460,6 +460,34 @@
       const resume = String((profile && profile.resumeText) || '').trim();
       if (resume) return resume.slice(0, 800);
     }
+    /* --------------- answers derived from the CV, not stored ---------------
+     * Every ATS asks these and none of them is a field in basics. They are
+     * computed so the field is filled instead of being left to the AI (or
+     * skipped) — "How many years of experience do you have?" is a number box
+     * that had no answer before this.
+     */
+    if (key === 'yearsExperience') {
+      const stored = b.yearsExperience;
+      if (stored != null && String(stored).trim()) return String(stored).trim();
+      const years = totalExperienceYears(profile);
+      if (years > 0) return String(Math.floor(years));
+      // No dated history: count the roles instead of leaving it blank.
+      const roles = (profile && profile.experiences) || [];
+      if (roles.length === 1) return '1';
+    }
+    if (key === 'nationality') {
+      // Deliberately not basics.citizenship: that field holds the Yes/No
+      // answer to "are you authorized to work", and copying "Yes" into a
+      // nationality box is worse than leaving it empty.
+      const v = b.nationality || b.country;
+      if (v && String(v).trim()) return String(v).trim();
+    }
+    if (key === 'dateOfBirth') {
+      const v = b.dateOfBirth || b.dob;
+      if (v && String(v).trim()) return String(v).trim();
+    }
+    if (key === 'maritalStatus' && b.maritalStatus) return String(b.maritalStatus).trim();
+
     // Date / Availability
     if (key === 'startDate') {
       if (b.startDate) return String(b.startDate).trim();
@@ -913,6 +941,22 @@
       const t = stripControlText(wrap);
       if (t) return t;
     }
+    /* 2b. Framework labels that are not <label for>: Angular Material renders
+     * <mat-label>, Material UI a class-based label, and plenty of kits put a
+     * .form-label / .field-label beside the control. All are invisible to the
+     * steps above because they neither wrap the input nor carry for="id". */
+    const fieldBox = el.closest(
+      '.form-group, .form-field, .mat-form-field, .field, .input-group, [role="group"], fieldset'
+    );
+    if (fieldBox) {
+      const fl = fieldBox.querySelector(
+        'mat-label, .mat-form-field-label, .form-label, .field-label, [class*="label" i]'
+      );
+      if (fl && !fl.contains(el) && fl !== el) {
+        const t = stripControlText(fl);
+        if (t) return t;
+      }
+    }
     // 3. aria
     const ariaLabel = el.getAttribute('aria-label');
     if (ariaLabel) return text(ariaLabel);
@@ -1051,6 +1095,17 @@
     //    nothing here — date fields are classified by isDateField regardless.
     const phEarly = el.getAttribute && el.getAttribute('placeholder');
     if (phEarly) return text(phEarly);
+    /* 7b. aria-describedby: the accessible description often carries the real
+     * question when the visible label is only "Answer" or a bare asterisk.
+     * Kept late (after placeholder) and only when it reads like prose. */
+    const describedBy = el.getAttribute('aria-describedby');
+    if (describedBy) {
+      const parts = describedBy.split(/\s+/)
+        .map((id) => scope.getElementById(id))
+        .filter(Boolean);
+      const t = text(parts.map((n) => n.textContent).join(' '));
+      if (t && t.length <= 160 && !isSpewText(t)) return t;
+    }
     // 8. name / id
     if (el.name) return humanize(el.name);
     if (el.id) return humanize(el.id);
