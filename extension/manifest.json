@@ -2,9 +2,15 @@
   "manifest_version": 3,
   "name": "JobHunter — CV Autofill, AI Answers & Auto-Apply",
   "short_name": "JobHunter",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "description": "Fills any job application from your saved CV, answers questions with local AI (LM Studio — Hermes for text, a vision model for screenshots), steps through multi-step forms on LinkedIn, Indeed, Bayt, Greenhouse, Workday and any other board, and learns from its own mistakes. 100% private.",
-  "permissions": ["storage", "activeTab", "scripting", "tabs", "alarms"],
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "alarms"
+  ],
   "host_permissions": [
     "<all_urls>",
     "http://*/*",
@@ -19,8 +25,13 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["assets/*", "content/widget.css"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "assets/*",
+        "content/widget.css"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ],
   "background": {
@@ -45,7 +56,10 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
       "js": [
         "lib/api.js",
         "lib/schema.js",
@@ -61,7 +75,9 @@
         "content/autopilot.js",
         "content/devreload.js"
       ],
-      "css": ["content/widget.css"],
+      "css": [
+        "content/widget.css"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }

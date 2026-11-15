@@ -1,6 +1,6 @@
 {
   "name": "jobhunter",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "private": true,
   "description": "JobHunter — one project that autofills and auto-applies to any job board: an Opera GX/Chrome/Edge extension that reads every open tab and drives multi-step applications, plus an Electron console that keeps the same jobs, applications, answers, lessons and errors in one local file.",
   "codeMap": "CODE_MAP.md",

@@ -1,7 +1,7 @@
 {
   "name": "jobhunter-desktop",
   "productName": "JobHunter Console",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "JobHunter desktop console — one local hub for captured jobs, applications, remembered answers, learned lessons and errors, plus the optional screen-OCR filler and the loopback bridge the browser extension syncs with.",
   "main": "main.js",
   "scripts": {
