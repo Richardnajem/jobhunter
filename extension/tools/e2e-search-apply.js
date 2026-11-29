@@ -413,6 +413,104 @@ async function main() {
     const beforeRuns = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['tabRuns'])).tabRuns || [])()`);
     check('preview applies to nothing', beforeRuns.length === 0, beforeRuns.length);
 
+    /*
+     * A results page is a queue, never a form. The rail is full of real controls
+     * (Easy Apply, Past week, Full-time, sort order, keyword box) and an on-load
+     * fill used to change them — which silently replaces the search the user
+     * picked. The extension's own fill/answer actions must refuse here and the
+     * page must be left exactly as it was.
+     */
+    console.log("\n━━━ 2a. The results page and its sort/filters are never touched ━━━");
+    const fillOnResults = await evalIn(swConn, `(async () => {
+      const [r] = await chrome.scripting.executeScript({
+        target: { tabId: ${Number(linkedInTabId)} },
+        world: 'ISOLATED',
+        func: async () => {
+          const A = globalThis.JafActions;
+          if (!A) return { missing: true };
+          const filled = await A.fillAll(true);
+          const answered = (await A.answerQuestions()) || {};
+          const learned = await A.learnAll();
+          return {
+            filled: Number(filled) || 0,
+            answered: Number(answered.filled) || 0,
+            answerError: String(answered.error || ''),
+            learned: Number(learned) || 0,
+          };
+        },
+      });
+      return r && r.result;
+    })()`);
+    const railState = await evalIn(search.conn, `({
+      clicks: window.__filterClicks || 0,
+      checked: Array.prototype.map.call(document.querySelectorAll('.filters input[type="checkbox"]'), (el) => el.checked),
+      sort: (document.getElementById('sort-by') || {}).value || '',
+      keywords: (document.getElementById('f_keywords') || {}).value || '',
+    })`);
+    check('a fill on a results page fills nothing', !!fillOnResults && fillOnResults.filled === 0, fillOnResults);
+    check('the AI pass refuses a results page', !!fillOnResults && /results list|blocked/i.test(fillOnResults.answerError), fillOnResults);
+    check('learning is refused on a results page', !!fillOnResults && fillOnResults.learned === 0, fillOnResults);
+    check('no filter or sort control was touched', railState.clicks === 0, railState);
+    check('the filter chips are still as the user left them',
+      railState.checked.every((c) => c === false) && railState.sort === 'R' && railState.keywords === '',
+      railState);
+
+    /* ---------------- 2b. Every posting registered + a pick ---------------- */
+    console.log('\n━━━ 2b. Registered jobs and the user\'s pick ━━━');
+    const stored = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['jobs'])).jobs || [])()`);
+    check('every posting on the page was registered', stored.length === 6, stored.map((j) => j.title));
+    check('each row carries a score and the reason for it',
+      stored.every((j) => Number.isFinite(Number(j.score)) && !!j.reason), stored[0]);
+    check('the two CV matches are marked matched',
+      stored.filter((j) => j.status === 'matched').length === 2, stored.map((j) => j.status));
+
+    const jobsUi = await evalIn(popup.conn, `(async () => {
+      await loadJobs();
+      const rows = [...document.querySelectorAll('#jobs-results .tab-item')].map((el) => el.textContent);
+      const target = (jobRows || []).find((j) => /B2B Sales Manager/.test(j.title || ''));
+      if (target) await decideJob(target.id, 'prefer');
+      return {
+        rows,
+        count: document.getElementById('jobs-count').textContent,
+        picked: (jobRows || []).filter((j) => j.decision === 'prefer').map((j) => j.title),
+      };
+    })()`);
+    check('the popup lists all 6 registered postings', jobsUi.rows.length === 6, jobsUi.rows.length);
+    check('the list shows the CV score', jobsUi.rows.some((r) => /\/100/.test(r)), jobsUi.rows.slice(0, 2));
+    check('marking a posting as a pick persists on its row',
+      jobsUi.picked.length === 1 && /B2B Sales Manager/.test(jobsUi.picked[0]), jobsUi.picked);
+
+    /* ------------- 2c. Advanced apply reads the open tabs ------------- */
+    console.log('\n━━━ 2c. Advanced apply reads the open tabs ━━━');
+    /* The popup has three tabs now (Page · Apply · Progress); Advanced lives
+     * inside Apply, so open that one. */
+    await evalIn(popup.conn, `(() => {
+      document.querySelector('.view-btn[data-view="apply"]').click();
+      document.getElementById('btn-adv-scan').click();
+      return true;
+    })()`);
+    let adv = null;
+    for (let i = 0; i < 40 && !adv; i++) {
+      await sleep(500);
+      const snapshot = await evalIn(popup.conn, `(() => {
+        const rows = [...document.querySelectorAll('#adv-tabs .adv-row')];
+        return {
+          rows: rows.map((r) => r.textContent),
+          boxes: rows.map((r) => { const cb = r.querySelector('input'); return cb ? { id: Number(cb.dataset.tabId), disabled: cb.disabled, checked: cb.checked } : null; }),
+          status: document.getElementById('adv-status').textContent,
+          runLabel: document.getElementById('btn-adv-run').textContent,
+        };
+      })()`);
+      if (snapshot.rows.length) adv = snapshot;
+    }
+    check('the Advanced block lists the open tabs', !!(adv && adv.rows.length >= 1), adv && adv.rows.length);
+    const searchBox = adv && (adv.boxes || []).find((b) => b && b.id === Number(linkedInTabId));
+    check('the results page is listed but cannot be driven from here',
+      !!(searchBox && searchBox.disabled === true), searchBox);
+    check('it says what to use for a results page instead',
+      !!(adv && adv.rows.some((r) => /Register this page/.test(r))), adv && adv.rows);
+    check('the run button names the selection', !!(adv && /Apply on/.test(adv.runLabel)), adv && adv.runLabel);
+
     /* ---------------- 3. Apply to matching jobs ---------------- */
     console.log('\n━━━ 3. Apply to matching jobs — only the CV matches are opened ━━━');
     await evalIn(popup.conn, `(() => { document.getElementById('btn-apply-matches').click(); return true; })()`);
@@ -449,12 +547,17 @@ async function main() {
     const easyPage = await evalIn(easy, `({
       applyClicks: window.__applyClicks || 0,
       submits: window.__submits || 0,
+      decoyClicks: window.__decoyClicks || 0,
       dismissed: window.__dismissed === true,
       email: (document.getElementById('email') || {}).value || '',
       city: (document.getElementById('city') || {}).value || '',
     })`);
     check('Easy Apply was clicked once', easyPage.applyClicks === 1, easyPage);
     check('the final Submit was clicked once', easyPage.submits === 1, easyPage);
+    /* Save / Follow / Message / Show more / "Review your profile" / "Next page"
+     * are all on the page and all match a naive text search — none of them is a
+     * step in an application, so the run must have clicked zero of them. */
+    check('no page furniture was clicked (Save/Follow/Show more/Next page)', easyPage.decoyClicks === 0, easyPage);
     check('the modal was filled from the profile', !!easyPage.email, easyPage);
     check('the confirmation dialog was dismissed', easyPage.dismissed === true, easyPage);
 

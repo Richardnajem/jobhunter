@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('consoleApi', {
   /* Console → browser: queue "start auto-applying" and watch its state. */
   startAutoApply: (payload) => ipcRenderer.invoke('console:startAutoApply', payload),
   commandStatus: () => ipcRenderer.invoke('console:commandStatus'),
+  /* Read-only: list the browser's open tabs / probe one tab's fields. */
+  query: (type, payload) => ipcRenderer.invoke('console:query', { type, payload }),
   onCommand: (fn) => {
     const handler = (_e, state) => fn(state);
     ipcRenderer.on('console:command', handler);

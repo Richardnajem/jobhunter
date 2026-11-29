@@ -16,7 +16,16 @@
   'use strict';
 
   const LEVELS = ['info', 'ok', 'skip', 'error'];
-  const CONSOLE_FN = { info: 'info', ok: 'info', skip: 'warn', error: 'error' };
+  /*
+   * A `skip` is an explanation, not a failure — "already filled", "no value in
+   * the profile", "pass-2 filled 0" happen on every single page. They used to go
+   * to `console.warn`, which is exactly what the browser's extension Errors
+   * panel collects: the panel filled with normal fill notes and the real errors
+   * were buried in them (the user's screenshot). `debug` keeps the line in
+   * DevTools and in the Logs tab (`skip` is still stored) without filing it as a
+   * browser-level problem.
+   */
+  const CONSOLE_FN = { info: 'info', ok: 'info', skip: 'debug', error: 'error' };
 
   /* Simple in-window rate limiter so a pathological page can't flood
    * storage with hundreds of identical entries in one scan. */

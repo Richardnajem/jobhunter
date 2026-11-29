@@ -223,14 +223,63 @@
       if (hasPhrase(title, kw)) titleHits.push(kw);
     }
 
+    const description = String(j.description || '');
+
+    /*
+     * The title named no CV role — but the body often does. Reading the
+     * description is what makes a creatively-worded posting matchable
+     * ("Client Growth Lead", "Revenue Operations Partner", a title in another
+     * language): the work described is still operations / sales / account
+     * management.
+     *
+     * Description evidence is deliberately weaker than a title hit: it has to
+     * mention the family more than once to clear the threshold, and the result
+     * says plainly that it was the description, not the title, that matched.
+     */
     if (!titleHits.length) {
-      const labels = (t.families || []).map((f) => f.label).join(', ');
+      const descFamilies = [];
+      for (const fam of t.families || []) {
+        let hits = 0;
+        let hit = '';
+        for (const kw of fam.keywords) {
+          if (!hasPhrase(description, kw)) continue;
+          hits++;
+          if (kw.length > hit.length) hit = kw;
+        }
+        if (hits) descFamilies.push({ fam, hits, hit });
+      }
+      descFamilies.sort((a, b) => (b.fam.weight - a.fam.weight) || (b.hits - a.hits));
+
+      if (!descFamilies.length) {
+        const labels = (t.families || []).map((f) => f.label).join(', ');
+        return {
+          score: 0,
+          matched: false,
+          family: '',
+          basis: 'title',
+          reason: `title matches none of the CV roles (${labels || 'none selected'}) and the description does not mention them either`,
+          hits: [],
+        };
+      }
+
+      const descBest = descFamilies[0];
+      /* Two mentions of the family clear the default threshold; one does not.
+       * Cap it at 60 so a description can never outrank a real title hit. */
+      let dScore = 44 * descBest.fam.weight + Math.min(16, descBest.hits * 4);
+      const descJunior = JUNIOR_RE.test(title);
+      if (descJunior) dScore -= 35;
+      dScore = Math.max(0, Math.min(100, Math.round(dScore)));
+      const dMatched = dScore >= minScore;
+      const mention = `${descBest.hits} mention${descBest.hits === 1 ? '' : 's'}`;
       return {
-        score: 0,
-        matched: false,
-        family: '',
-        reason: `title matches none of the CV roles (${labels || 'none selected'})`,
-        hits: [],
+        score: dScore,
+        matched: dMatched,
+        family: descBest.fam.id,
+        basis: 'description',
+        reason: dMatched
+          ? `title names no CV role, but the description reads like ${descBest.fam.label} ("${descBest.hit}", ${mention})${descJunior ? ' — junior wording, down-weighted' : ''}`
+          : `title names no CV role and the description is only a weak ${descBest.fam.label} match ("${descBest.hit}", ${mention}; score ${dScore} below the ${minScore} threshold)`,
+        hits: [descBest.hit],
       };
     }
 
@@ -241,7 +290,6 @@
 
     /* Description evidence (a title alone can be marketing; the body must
      * mention the same family's work). Only up to 16 points, never dominant. */
-    const description = String(j.description || '');
     let descHits = 0;
     for (const kw of (best ? best.fam.keywords : [])) {
       if (hasPhrase(description, kw)) descHits++;
@@ -275,6 +323,7 @@
     return {
       score,
       matched,
+      basis: 'title',
       family: best ? best.fam.id : '',
       reason: matched ? bits.join(' · ') : `${bits.join(' · ')} (score ${score} below the ${minScore} threshold)`,
       hits: titleHits,

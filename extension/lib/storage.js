@@ -316,13 +316,89 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     );
   }
 
+  /*
+   * Write failures are surfaced, never swallowed.
+   *
+   * `set()` used to end in `.catch(() => {})`, so a quota overflow (a resume
+   * file plus three thousand answers and logs sits close to the 10 MB wall the
+   * default `storage` permission allows), a serialisation problem or an
+   * "extension context invalidated" after a reload lost the write with no trace
+   * anywhere — the tab lookee fine, the answer was simply gone. The last few
+   * failures are kept for inspection (Settings → Data / diagnostics) and the
+   * console.
+   */
+  const writeFailures = [];
+
+  /*
+   * A page's failure list dies with the page. Content scripts and the popup are
+   * torn down constantly, so the worker is told about every failed write and
+   * keeps the merged list (see `storage-health` in background.js). Without that
+   * hop the only record of a lost answer was the console of a tab that no longer
+   * exists — the user was told nothing.
+   */
+  function reportWriteFailure(entry) {
+    try {
+      if (typeof document === 'undefined') return; // worker/Node: it records locally
+      const a = api();
+      if (!a || !a.runtime || typeof a.runtime.sendMessage !== 'function') return;
+      const sent = a.runtime.sendMessage({ type: 'storage-write-failed', payload: entry });
+      if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+    } catch (_) {
+      /* no worker (desktop shim, detached content script) — the local list stands */
+    }
+  }
+
+  function noteWriteFailure(err) {
+    const message = err && err.message ? err.message : String(err || 'unknown storage error');
+    const entry = { at: Date.now(), message };
+    writeFailures.push(entry);
+    while (writeFailures.length > 20) writeFailures.shift();
+    try { console.warn('[JAF] storage write failed:', message); } catch (_) {}
+    reportWriteFailure(entry);
+  }
+
+  function getStorageHealth() {
+    return {
+      failures: writeFailures.slice(),
+      lastFailureAt: writeFailures.length ? writeFailures[writeFailures.length - 1].at : 0,
+    };
+  }
+
   function set(obj) {
     const a = api();
     if (a && a.storage && a.storage.local && a.storage.local.set) {
-      return a.storage.local.set(obj).catch(() => {});
+      return Promise.resolve(a.storage.local.set(obj)).then(
+        () => true,
+        (e) => { noteWriteFailure(e); return false; }
+      );
     }
     Object.assign(fallbackStore, obj);
-    return Promise.resolve();
+    return Promise.resolve(true);
+  }
+
+  /*
+   * Serialise read-modify-write list mutations.
+   *
+   * Every "save one answer / one job / one lesson" is a read of the whole list
+   * followed by a write of the whole list, which is not atomic. Answer captures
+   * genuinely overlap: `change` and `focusout` both fire, the prefilled pass and
+   * the AI pass save several answers in a burst, and a page unload now flushes
+   * every waiting field at once. Two overlapping saves read the same list and
+   * each wrote back its own copy, so the later one silently undid the earlier —
+   * "it doesn't save my answers sometimes". Chaining the writers keeps every
+   * entry. (appendRunStep has its own chain for the same reason.)
+   */
+  let mutationChain = Promise.resolve();
+
+  function serialized(fn) {
+    return function (...args) {
+      const run = mutationChain.then(
+        () => fn.apply(null, args),
+        () => fn.apply(null, args)
+      );
+      mutationChain = run.then(() => undefined, () => undefined);
+      return run;
+    };
   }
 
   function deepMerge(base, override) {
@@ -473,20 +549,46 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return Array.isArray(r.memory) ? r.memory : [];
   }
 
+  /*
+   * One question, one answer.
+   *
+   * The memory used to key on (question + value), so the same question answered
+   * two different ways over time became two rows — "Notice period?" listed twice
+   * with "1 month" and "2 months", and the fill pipeline picked whichever sorted
+   * first. A question now has exactly one row: a new value replaces the old one,
+   * and the old value is kept in `previousValues` (the last five) for reference,
+   * so nothing is lost and no stale answer can win.
+   */
   async function saveMemoryEntry(entry) {
     const list = await getMemory();
     const key = String(entry.labelKey || entry.label || '').toLowerCase().trim();
     const val = String(entry.value || '').trim();
     if (!key || !val) return list;
     const existing = list.find(
-      (e) =>
-        String(e.labelKey || e.label || '').toLowerCase().trim() === key &&
-        String(e.value || '').trim().toLowerCase() === val.toLowerCase()
+      (e) => String(e.labelKey || e.label || '').toLowerCase().trim() === key
     );
     if (existing) {
+      const old = String(existing.value || '').trim();
+      if (old && old.toLowerCase() !== val.toLowerCase()) {
+        const prev = Array.isArray(existing.previousValues) ? existing.previousValues.slice() : [];
+        if (!prev.some((v) => String(v).toLowerCase() === old.toLowerCase())) prev.push(old);
+        existing.previousValues = prev.slice(-5);
+        existing.value = val;
+        existing.replacedAt = Date.now();
+      } else {
+        existing.value = val;
+      }
       existing.count = (existing.count || 0) + 1;
       existing.lastUsed = Date.now();
       if (entry.label) existing.label = entry.label;
+      if (entry.source) existing.source = entry.source;
+      /* Older builds could leave several rows for one key — collapse them. */
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] === existing) continue;
+        if (String(list[i].labelKey || list[i].label || '').toLowerCase().trim() !== key) continue;
+        existing.count += Number(list[i].count) || 0;
+        list.splice(i, 1);
+      }
     } else {
       list.push({
         id: 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
@@ -495,6 +597,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
         value: val,
         source: entry.source || 'captured',
         count: 1,
+        previousValues: [],
         firstSeen: Date.now(),
         lastUsed: Date.now(),
       });
@@ -503,6 +606,61 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     while (list.length > MEMORY_CAP) list.pop();
     await set({ memory: list });
     return list;
+  }
+
+  /*
+   * Collapse answer-memory duplicates that earlier builds already stored.
+   *
+   * Duplicates come in two shapes: the exact same question answered twice (the
+   * old (question + value) key), and the same question remembered under a
+   * slightly different label. For each normalised question the row with the
+   * strongest evidence (most saves, then most recently used) is kept, its count
+   * summed, and the other values recorded in `previousValues`. Returns how many
+   * rows were removed so the caller can say so.
+   */
+  async function pruneMemoryDuplicates() {
+    const list = await getMemory();
+    const kept = [];
+    const byKey = new Map();
+    let removed = 0;
+
+    for (const entry of list) {
+      const key = String(entry.labelKey || entry.label || '').toLowerCase().trim();
+      if (!key) { kept.push(entry); continue; }
+      const seen = byKey.get(key);
+      if (!seen) {
+        byKey.set(key, entry);
+        kept.push(entry);
+        continue;
+      }
+      const seenStrength = [Number(seen.count) || 0, Number(seen.lastUsed) || 0];
+      const thisStrength = [Number(entry.count) || 0, Number(entry.lastUsed) || 0];
+      const thisWins = thisStrength[0] > seenStrength[0]
+        || (thisStrength[0] === seenStrength[0] && thisStrength[1] > seenStrength[1]);
+      const winner = thisWins ? entry : seen;
+      const loser = thisWins ? seen : entry;
+      const history = []
+        .concat(Array.isArray(winner.previousValues) ? winner.previousValues : [])
+        .concat([loser.value])
+        .concat(Array.isArray(loser.previousValues) ? loser.previousValues : [])
+        .filter((v) => v && String(v).trim());
+      winner.previousValues = Array.from(new Set(history.map(String))).slice(-5);
+      winner.count = (Number(winner.count) || 0) + (Number(loser.count) || 0);
+      winner.lastUsed = Math.max(Number(winner.lastUsed) || 0, Number(loser.lastUsed) || 0);
+      winner.firstSeen = Math.min(Number(winner.firstSeen) || Date.now(), Number(loser.firstSeen) || Date.now());
+      if (thisWins) {
+        const at = kept.indexOf(seen);
+        if (at >= 0) kept[at] = entry;
+        byKey.set(key, entry);
+      }
+      removed++;
+    }
+
+    if (removed) {
+      kept.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
+      await set({ memory: kept });
+    }
+    return { removed, kept: kept.length };
   }
 
   async function updateMemoryEntry(id, patch) {
@@ -759,6 +917,25 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return !!(JB && typeof JB.isSearchResults === 'function' && JB.isSearchResults(url));
   }
 
+  /*
+   * A stored job row carries the posting AND the verdict on it: the CV score,
+   * the reason, the description the score was based on, and the user's own
+   * decision. Registration saves every posting a results page held — matched or
+   * not — so nothing is silently dropped, and the user can come back later and
+   * mark a posting "apply" / "not for me" instead of deciding at scan time.
+   */
+  const JOB_DECISIONS = ['prefer', 'reject', ''];
+
+  function jobScoreFields(j) {
+    const out = {};
+    if (j.description) out.description = String(j.description).slice(0, 4000);
+    if (j.score != null && Number.isFinite(Number(j.score))) out.score = Math.max(0, Math.min(100, Math.round(Number(j.score))));
+    if (j.reason) out.reason = String(j.reason).slice(0, 600);
+    if (j.family) out.family = String(j.family).slice(0, 60);
+    if (j.easyApply != null) out.easyApply = !!j.easyApply;
+    return out;
+  }
+
   async function saveJob(job) {
     const j = job || {};
     /* Storing a search URL as a job is what made a later run open a random
@@ -771,18 +948,24 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     const key = jobUrlKeyFor(url);
     const existing = url ? list.find((x) => jobUrlKeyFor(x.url) === key) : null;
     if (existing) {
-      Object.assign(existing, {
+      /* A later reading of the posting must not un-send an application, and a
+       * re-scan must not overwrite the user's own decision on it. */
+      const incoming = String(j.status || '').toLowerCase();
+      const status = existing.status === 'applied' && incoming && incoming !== 'applied'
+        ? 'applied'
+        : (incoming || existing.status);
+      Object.assign(existing, jobScoreFields(j), {
         title: j.title || existing.title,
         company: j.company || existing.company,
         location: j.location || existing.location,
         board: j.board || existing.board,
-        status: j.status || existing.status,
+        status,
         updatedAt: Date.now(),
       });
       await set({ jobs: list });
       return list;
     }
-    list.unshift({
+    list.unshift(Object.assign({
       id: 'j' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
       url,
       title: String(j.title || 'Untitled role').slice(0, 300),
@@ -791,9 +974,11 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
       board: String(j.board || 'generic').slice(0, 60),
       host: String(j.host || '').slice(0, 200),
       status: String(j.status || 'found'),
+      /* "This is one I want" / "not for me" — set later from the popup. */
+      decision: '',
       capturedAt: Date.now(),
       updatedAt: Date.now(),
-    });
+    }, jobScoreFields(j)));
     while (list.length > JOB_CAP) list.pop();
     await set({ jobs: list });
     return list;
@@ -810,6 +995,24 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
 
   async function deleteJob(id) {
     const list = (await getJobs()).filter((x) => x.id !== id);
+    await set({ jobs: list });
+    return list;
+  }
+
+  /*
+   * Mark a registered posting as one to apply to ('prefer'), one to leave
+   * alone ('reject'), or neither (''). This is the user's call and it outranks
+   * the matcher: the driver applies to what they picked even when the score is
+   * low, and never re-applies to what they ruled out.
+   */
+  async function setJobDecision(id, decision) {
+    const d = JOB_DECISIONS.includes(decision) ? decision : '';
+    const list = await getJobs();
+    const entry = list.find((x) => x.id === id);
+    if (!entry) return list;
+    entry.decision = d;
+    entry.decidedAt = d ? Date.now() : null;
+    entry.updatedAt = Date.now();
     await set({ jobs: list });
     return list;
   }
@@ -856,6 +1059,51 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
   /* One entry per autopilot attempt against a tab — the run history the popup
    * and the desktop app both display. */
   const TABRUN_CAP = 500;
+
+  /*
+   * The step breadcrumbs of a run, newest last.
+   *
+   * These used to live only in the worker's session memory, so the popup could
+   * show progress while it was open and nothing at all once it was reopened —
+   * "what did it actually do?" was unanswerable. They are storage-backed now,
+   * capped, and shared by every surface (popup Progress tab, console, logs).
+   */
+  const RUN_STEPS_CAP = 400;
+
+  /*
+   * Writes are serialised through one chain.
+   *
+   * A step's read-modify-write is not atomic, and steps genuinely arrive in
+   * bursts (the AI outcome and "Filled N fields" are pushed within the same
+   * millisecond). Two overlapping appends read the same list and the later write
+   * won: the AI outcome line vanished from the Progress tab even though the step
+   * happened. Chaining keeps every append.
+   */
+  let runStepChain = Promise.resolve();
+
+  function appendRunStep(step) {
+    const entry = Object.assign({ at: Date.now() }, step || {});
+    runStepChain = runStepChain
+      .catch(() => null)
+      .then(async () => {
+        const r = await get(['runSteps']);
+        const list = Array.isArray(r.runSteps) ? r.runSteps : [];
+        list.push(entry);
+        const capped = list.slice(-RUN_STEPS_CAP);
+        await set({ runSteps: capped });
+        return capped;
+      });
+    return runStepChain;
+  }
+
+  async function getRunSteps() {
+    const r = await get(['runSteps']);
+    return Array.isArray(r.runSteps) ? r.runSteps : [];
+  }
+
+  async function clearRunSteps() {
+    await set({ runSteps: [] });
+  }
 
   async function getTabRuns() {
     const r = await get(['tabRuns']);
@@ -925,8 +1173,16 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
    * Data tab export so the browser and the Electron console stay in sync. */
   const SNAPSHOT_KEYS = ['settings', 'profile', 'memory', 'tracker', 'jobs', 'lessons', 'errors', 'tabRuns'];
 
+  /*
+   * Run steps ride along with every bundle so the desktop console can show what
+   * the browser is doing *while* it does it. They are export-only: importing a
+   * bundle must not overwrite the steps of the run happening right now, so
+   * runSteps stays out of SNAPSHOT_KEYS (the import whitelist).
+   */
+  const EXPORT_ONLY_KEYS = ['runSteps'];
+
   async function exportAll() {
-    const r = await get(SNAPSHOT_KEYS);
+    const r = await get(SNAPSHOT_KEYS.concat(EXPORT_ONLY_KEYS));
     const data = Object.assign({}, r);
     // Settings and profile are always resolved (defaults merged) so a bundle
     // is complete even on a fresh install — importing it must never silently
@@ -966,6 +1222,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     clearTracker,
     getMemory,
     saveMemoryEntry,
+    pruneMemoryDuplicates,
     updateMemoryEntry,
     deleteMemoryEntry,
     clearMemory,
@@ -988,14 +1245,42 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     saveJob,
     updateJob,
     deleteJob,
+    setJobDecision,
     pruneSavedJobs,
     clearJobs,
     getTabRuns,
+    appendRunStep,
+    getRunSteps,
+    clearRunSteps,
     appendTabRun,
     clearTabRuns,
     exportAll,
     importAll,
     SNAPSHOT_KEYS,
+    getStorageHealth,
     RICHARD_CV_DATA,
   };
+
+  /*
+   * Every store that is written as "read the list, change it, write the list"
+   * goes through the chain above. Kept as a list of exported names so a new
+   * mutator is protected by adding one name here — the alternative (wrapping
+   * each body) is what let appendRunStep be the only protected one.
+   */
+  const SERIALIZED_WRITERS = [
+    'setSettings', 'setProfile', 'importAll',
+    'saveMemoryEntry', 'pruneMemoryDuplicates', 'updateMemoryEntry', 'deleteMemoryEntry', 'clearMemory',
+    'addTrackerEntry', 'updateTrackerEntry', 'deleteTrackerEntry', 'clearTracker',
+    'appendJafLog', 'clearJafLogs',
+    'recordError', 'resolveErrors', 'clearErrors',
+    'saveLesson', 'updateLesson', 'deleteLesson', 'clearLessons',
+    'saveJob', 'updateJob', 'deleteJob', 'setJobDecision', 'pruneSavedJobs', 'clearJobs',
+    'appendTabRun', 'clearTabRuns',
+  ];
+
+  for (const name of SERIALIZED_WRITERS) {
+    if (typeof globalThis.StorageLib[name] === 'function') {
+      globalThis.StorageLib[name] = serialized(globalThis.StorageLib[name]);
+    }
+  }
 })();

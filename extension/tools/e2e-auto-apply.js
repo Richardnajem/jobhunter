@@ -371,11 +371,52 @@ async function main() {
       buttonEnabled: !document.getElementById('btn-start-auto').disabled,
     }))()`);
     if (process.env.E2E_DEBUG) console.log('    debug:', JSON.stringify(report).slice(0, 1500));
-    check('the status line names the opened page', /saved job page\(s\) opened/.test(report.status), report.status);
+    check('the status line names the opened page', /posting\(s\) worked one at a time — /.test(report.status), report.status);
     check('the status line reports the run', /Ran on 2 tab\(s\)/.test(report.status), report.status);
-    check('the opened page is listed in the run detail', /Opened for you/.test(report.groups.join(' ')), report.groups);
+    check('the opened page is listed in the run detail', /Worked one at a time/.test(report.groups.join(' ')), report.groups);
     check('the tab list was refreshed', report.tabItems > 0, report.tabItems);
     check('the button is usable again', report.buttonEnabled && /Start auto-applying/.test(report.buttonLabel), report);
+
+    /*
+     * The Progress tab is the "what is it doing in my browser right now" view.
+     * A run that just happened must leave a timeline and a history row behind,
+     * otherwise the tab is decoration.
+     */
+    const progress = await evalIn(popup, `(() => {
+      document.querySelector('.view-btn[data-view="progress"]').click();
+      const steps = [...document.querySelectorAll('#pg-steps .step')].map((el) => el.textContent);
+      return {
+        tabs: [...document.querySelectorAll('.view-btn')].map((b) => b.textContent.trim()),
+        visible: document.getElementById('view-progress').classList.contains('active'),
+        steps: steps.filter((t) => !/Nothing yet/.test(t)),
+        head: (document.getElementById('pg-title') || {}).textContent || '',
+        history: [...document.querySelectorAll('#pg-history .step')].map((el) => el.textContent),
+      };
+    })()`);
+    if (process.env.E2E_DEBUG) console.log('    progress:', JSON.stringify(progress).slice(0, 1200));
+    check('the popup has exactly three tabs', progress.tabs.length === 3, progress.tabs);
+    check('the Progress tab is the third one and opens', progress.visible && /Progress/.test(progress.tabs.join(' ')), progress.tabs);
+    check('it lists the steps the run took', progress.steps.length >= 2, progress.steps.slice(0, 4));
+    check('it names what was happening', !!progress.head && !/^Idle$/.test(progress.head), progress.head);
+    check('it shows the stored run history', progress.history.length >= 1, progress.history.slice(0, 2));
+
+    /* The steps must be *persisted*: the popup is usually opened after the run
+     * (or reopened minutes later), and a live-only feed showed "Nothing yet". */
+    const storedSteps = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['runSteps'])).runSteps || [])()`);
+    check('the steps are stored, not just broadcast',
+      storedSteps.length >= 2 && storedSteps.some((s) => s.message && s.host),
+      storedSteps.slice(-2));
+
+    /* Reopening the popup — what the user does later — must still show them. */
+    await evalIn(popup, `(() => { location.reload(); return true; })()`).catch(() => {});
+    await sleep(3000);
+    const afterReload = await evalIn(popup, `(() => {
+      document.querySelector('.view-btn[data-view="progress"]').click();
+      return [...document.querySelectorAll('#pg-steps .step')]
+        .map((el) => el.textContent)
+        .filter((t) => !/Nothing yet/.test(t));
+    })()`).catch(() => []);
+    check('a freshly opened popup still shows the real steps', afterReload.length >= 2, afterReload.slice(0, 3));
 
     /* ---------------- 6. nothing was filed as an error ---------------- */
     const errors = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['errors'])).errors || [])()`);

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Modern field types fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 680px; margin: 40px auto; color: #333; }
+    h3 { font-size: 20px; margin: 28px 0 14px; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; }
+    .form-group { margin-bottom: 18px; }
+    .form-group > label { font-weight: 600; display: block; margin-bottom: 4px; font-size: 14px; }
+    input[type="text"], input[type="number"], input[type="date"], select, .editor, .combo {
+      width: 100%; padding: 9px 11px; border: 1px solid #d1d5db; border-radius: 6px;
+      font-size: 14px; box-sizing: border-box; font-family: inherit; background: #fff;
+    }
+    .editor { min-height: 90px; }
+    .editor:focus { outline: 2px solid #6366f1; }
+    .combo { cursor: pointer; }
+    #np-list {
+      list-style: none; margin: 4px 0 0; padding: 4px 0; border: 1px solid #d1d5db;
+      border-radius: 6px; background: #fff;
+    }
+    #np-list li { padding: 7px 11px; cursor: pointer; }
+    #np-list li:hover { background: #eef2ff; }
+    .checks { display: flex; gap: 14px; flex-wrap: wrap; }
+    .checks label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <h3>Modern widgets</h3>
+  <form id="modernForm" data-site="field-types">
+    <div class="form-group">
+      <label for="ft_cover">Cover letter</label>
+      <!-- contenteditable rich text: some ATS use it instead of a textarea -->
+      <div id="ft_cover" class="editor" contenteditable="true" role="textbox" aria-multiline="true"></div>
+    </div>
+
+    <div class="form-group">
+      <label for="ft_skills">Skills</label>
+      <!-- a text input with a datalist suggestion list -->
+      <input type="text" id="ft_skills" name="skills" list="ft_skills_list" autocomplete="off">
+      <datalist id="ft_skills_list">
+        <option value="Operations Management"></option>
+        <option value="B2B Sales"></option>
+        <option value="Lean Six Sigma"></option>
+      </datalist>
+    </div>
+
+    <div class="form-group">
+      <label for="ft_dob">Date of birth</label>
+      <!-- native date picker -->
+      <input type="date" id="ft_dob" name="dateOfBirth">
+    </div>
+
+    <div class="form-group">
+      <label for="ft_languages">Languages</label>
+      <!-- multi-select -->
+      <select id="ft_languages" name="languages" multiple size="4">
+        <option value="en">English</option>
+        <option value="ar">Arabic</option>
+        <option value="fr">French</option>
+      </select>
+    </div>
+
+    <!-- Pre-filled by the site (or left over from the user's last visit). These
+         values are the user's own: they must NOT be overwritten by the CV, and
+         they must be learned into the answer memory. "2 months" deliberately
+         differs from the profile's "1 month". -->
+    <label>Notice period <input id="ft_pre_np" type="text" value="2 months"></label>
+    <label>Licence number <input id="ft_pre_licence" type="text" value="DXB-9931"></label>
+
+    <!-- Workable-style uploader: a bare file input, no resume-ish id/name/class -->
+    <div class="dropzone">
+      <input type="file" id="ft_resume" name="files">
+    </div>
+
+    <fieldset class="form-group" style="border:0;padding:0">
+      <legend style="font-weight:600;font-size:14px;margin-bottom:4px">Skills</legend>
+      <!-- checkbox group (multi answer): tick what the CV already lists -->
+      <div class="checks">
+        <label><input type="checkbox" id="ft_tool_ops" name="tools" value="Operations Management"> Operations Management</label>
+        <label><input type="checkbox" id="ft_tool_lean" name="tools" value="Lean Six Sigma"> Lean Six Sigma</label>
+        <label><input type="checkbox" id="ft_tool_ps" name="tools" value="Photoshop"> Photoshop</label>
+      </div>
+    </fieldset>
+
+    <div class="form-group">
+      <label id="ft_np_label">Notice period</label>
+      <!-- ARIA combobox: a div + listbox, no <select> anywhere -->
+      <div id="ft_np" class="combo" role="combobox" tabindex="0"
+           aria-haspopup="listbox" aria-expanded="false" aria-labelledby="ft_np_label">Select…</div>
+      <ul id="ft_np_list" role="listbox" aria-labelledby="ft_np_label" hidden>
+        <li role="option" tabindex="-1">1 month</li>
+        <li role="option" tabindex="-1">2 months</li>
+        <li role="option" tabindex="-1">Immediately</li>
+      </ul>
+    </div>
+
+    <div class="form-group">
+      <label for="ft_salary">Expected salary</label>
+      <!-- numeric input: the browser refuses "20,000 AED", so only digits survive -->
+      <input type="number" id="ft_salary" name="salary" min="0" step="1">
+    </div>
+
+    <div class="form-group">
+      <label for="ft_years">How many years of relevant experience do you have?</label>
+      <input type="number" id="ft_years" name="years" min="0" max="50">
+    </div>
+
+    <div class="form-group">
+      <label>I agree to the privacy policy</label>
+      <label><input type="checkbox" id="ft_consent" name="consent"> I agree</label>
+    </div>
+
+    <!-- The site's own search/filter box: JobHunter must never type into it
+         (it would replace the query the user picked). -->
+    <div class="form-group">
+      <label for="ft_search">Search</label>
+      <input type="search" id="ft_search" name="search" placeholder="Search jobs">
+    </div>
+  </form>
+
+  <script>
+    const combo = document.getElementById('ft_np');
+    const list = document.getElementById('ft_np_list');
+    const open = (on) => {
+      list.hidden = !on;
+      combo.setAttribute('aria-expanded', String(on));
+    };
+    combo.addEventListener('click', () => open(list.hidden));
+    combo.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(list.hidden); }
+    });
+    for (const li of list.querySelectorAll('li')) {
+      li.addEventListener('click', () => {
+        combo.textContent = li.textContent;
+        open(false);
+      });
+    }
+  </script>
+</body>
+</html>

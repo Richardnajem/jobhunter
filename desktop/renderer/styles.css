@@ -518,3 +518,168 @@ a:hover { text-decoration: underline; }
 .auto-report .run-line.bad .run-kind { color: var(--err); }
 .auto-report .run-line.skip .run-kind { color: var(--warn); }
 .auto-report .run-line.good .run-kind { color: var(--ok); }
+
+/* ================================ UI refresh ================================
+   New identity: emerald/cyan accent on a cooler slate stack, softer cards that
+   lift on hover, a sticky top bar and pill navigation. Purely visual — every
+   selector the renderer uses is untouched, so no view can lose its styling.
+   ========================================================================== */
+
+:root {
+  --bg: #060b14;
+  --bg-soft: #0a1220;
+  --surface: #0f1a2b;
+  --surface-2: #14213a;
+  --surface-3: #1a2a48;
+  --line: #22334f;
+  --line-soft: #182842;
+
+  --text: #eaf2ff;
+  --text-dim: #9fb0ca;
+  --text-faint: #6b7c99;
+
+  --accent: #10b981;
+  --accent-2: #22d3ee;
+  --accent-soft: rgba(16, 185, 129, 0.13);
+  --accent-line: rgba(16, 185, 129, 0.42);
+
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow: 0 20px 48px -28px rgba(0, 0, 0, 0.95);
+  --sidebar-w: 262px;
+}
+
+body {
+  background:
+    radial-gradient(1200px 640px at 8% -12%, rgba(16, 185, 129, 0.16), transparent 60%),
+    radial-gradient(960px 560px at 102% -4%, rgba(34, 211, 238, 0.12), transparent 58%),
+    var(--bg);
+}
+
+/* A calm header that stays while the view scrolls. */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(6, 11, 20, 0.86);
+  border-bottom: 1px solid var(--line-soft);
+  backdrop-filter: blur(14px);
+}
+
+#nav button { border-radius: 10px; }
+#nav button.active {
+  background: linear-gradient(120deg, rgba(16, 185, 129, 0.18), rgba(34, 211, 238, 0.1));
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.card {
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+.card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow);
+}
+
+button.primary {
+  background: linear-gradient(135deg, #10b981, #22d3ee);
+  color: #04120e;
+  font-weight: 700;
+  box-shadow: 0 12px 26px -16px #10b981;
+}
+button.primary:hover { filter: brightness(1.06); }
+
+.chip { border-radius: 999px; }
+.panel { border-radius: var(--radius); }
+tbody tr:hover { background: rgba(16, 185, 129, 0.06); }
+a { color: #6ee7d7; }
+a:hover { color: #a7f3e5; }
+
+/* ── Live run steps (dashboard) ─────────────────────────────────────────────
+   The console shows the browser's step log as it happens. Rows are compact and
+   colour-coded by level so a skip (amber) or a failure (red) is visible without
+   reading every line. */
+.live-head { display: flex; align-items: center; gap: 10px; padding: 2px 2px 10px; }
+.live-head .when { margin-left: auto; color: var(--text-faint); font-size: 12px; }
+.live-dot { width: 9px; height: 9px; border-radius: 50%; background: #3a4a5e; flex: none; }
+.live-dot.on { background: #34d399; box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.15); animation: livePulse 1.6s ease-in-out infinite; }
+@keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+.live-steps { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow: auto; }
+.step { display: grid; grid-template-columns: 72px 200px minmax(0, 1fr); gap: 10px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; align-items: baseline; }
+.step:nth-child(odd) { background: rgba(255, 255, 255, 0.02); }
+.step-time { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.step-phase { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-msg { color: var(--text); overflow-wrap: anywhere; }
+.step.lvl-ok .step-msg { color: #6ee7b7; }
+.step.lvl-skip .step-msg { color: #fbbf24; }
+.step.lvl-error .step-msg { color: #f87171; }
+
+/* ----------------------------- narrow layout -----------------------------
+   The console is mostly used in a desktop window, but at a phone width the
+   fixed 262px sidebar left the content cut off. Stack it: brand + a
+   horizontally scrollable tab row on top, content full width below. */
+@media (max-width: 820px) {
+  .shell { flex-direction: column; }
+
+  .sidebar {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 10px 12px;
+    gap: 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .brand { padding: 0; }
+  .nav-group-label { display: none; }
+
+  #nav {
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 2px;
+  }
+
+  #nav button { width: auto; flex: 0 0 auto; white-space: nowrap; padding: 7px 10px; }
+
+  .side-foot { flex-direction: row; flex-wrap: wrap; margin-top: 0; }
+  .side-foot .chip { flex: 1 1 140px; }
+
+  .topbar { flex-wrap: wrap; gap: 10px; padding: 12px 14px; }
+  .search { min-width: 0; flex: 1 1 160px; }
+  .view { padding: 14px 14px 28px; }
+  .row label { min-width: 0; flex: 1 1 100%; }
+
+  /* Tables carry seven columns (role, company, location, board, status,
+     captured, actions). Side by side on a phone every cell collapses to a
+     character per line and the actions sit past the right edge, so each row
+     becomes its own card: the headline first, the metadata inline, and the
+     status / delete controls on screen. */
+  table thead { display: none; }
+  table, tbody, tr, td { display: block; width: 100%; }
+  table tr {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-2);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  table td {
+    border: 0;
+    padding: 2px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  table td:empty { display: none; }
+  table td:nth-child(1) { font-size: 14px; font-weight: 600; }
+  table td:nth-child(4),
+  table td:nth-child(5) { display: inline-block; width: auto; margin-right: 8px; }
+  table td:nth-child(7) { padding-top: 6px; }
+
+  /* Panel headings put a long title + hint beside the export buttons; at 375
+     that squeezed the title into a two-word column. Give the text the full
+     width and let the buttons sit underneath. */
+  .panel-head { flex-wrap: wrap; }
+  .panel-head .grow { flex: 1 1 100%; }
+}

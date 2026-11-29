@@ -25,6 +25,7 @@ const SUITES = [
   'tools/e2e-one-page.js',     // one search page at page 1 → jobs worked one at a time (needs openssl)
   'tools/e2e-ai-test.js',      // AI: open/checkbox/radio/dropdown/number answers
   'tools/e2e-login.js',        // login walls + credential vault (never logs a secret)
+  'tools/e2e-storage-health.js', // a failed save reaches the worker, Settings → Data and the popup
 ];
 
 const useGx = process.argv.includes('--gx');

@@ -94,8 +94,12 @@ const FIXTURES = [
     verify: {
       edu_school: 'Lebanese American University',
       edu_degree: 'B.S.',
-      exp_company: 'Kangaroo Rewards',
-      exp_title: 'Senior Sales Consultant',
+      /* A field labelled just "Company" / "Job title" is answered from the CV's
+       * current job, not from the whole employment history (which used to be
+       * pasted into the one-line box because the section heading "Experience"
+       * was being read as the label of every input in the section). */
+      exp_company: 'Salient Fidelity Real Estate LLC',
+      exp_title: 'Senior Operations & Admin Specialist',
       summary: 'Efficiency-Driven',
       cover_letter: 'Dear Hiring Manager',
       current_city: 'Abu Dhabi',
@@ -105,10 +109,18 @@ const FIXTURES = [
       edu_school: 'text', edu_degree: 'text', exp_company: 'text', exp_title: 'text',
       summary: 'textarea', cover_letter: 'textarea', current_city: 'text',
     },
-    /* hidden-but-collected edu/exp subfields count too; years_experience
-     * maps to experience; the 3+ years radio has no mapping → unknown;
-     * resume upload sits in its own bucket. */
-    expectCounts: { profile: 12, memory: 0, question: 0, unknown: 1, total: 13 },
+    /* The experience row only exists after the page's own "+ Add" button is
+     * pressed — the same thing a user does to add a second job. Without the
+     * click the two inputs sit in `display:none` and no fill can reach them, so
+     * the old expectation could never pass. */
+    reveal: '#addExperience',
+    /* The revealed edu/exp rows are labelled by their own placeholders now, so
+     * school/degree/major/company/title all resolve from the CV. The three
+     * unknowns are the two "Start – End" boxes and "Description of
+     * responsibilities…": a date range and free prose need the row's context,
+     * which a single bare input cannot give, so they are left to the AI rather
+     * than invented. resume upload sits in its own bucket. */
+    expectCounts: { profile: 10, memory: 0, question: 0, unknown: 3, total: 13 },
   },
   {
     name: 'Lever Postings',
@@ -176,6 +188,41 @@ const FIXTURES = [
     expectCounts: { profile: 7, memory: 0, question: 0, unknown: 0, total: 7 },
   },
   {
+    /* The widgets a modern ATS actually ships, none of which is a plain
+     * <input>: contenteditable rich text, a datalist input, a native date
+     * picker, a multi-select, a checkbox group, an ARIA combobox and two
+     * numeric boxes. This is the "all sorts of fields" matrix. */
+    name: 'Modern field types',
+    file: 'demo/fixtures/form-field-types.html',
+    verify: {
+      ft_cover: 'Dear Hiring Manager',
+      ft_skills: 'Operations Management',
+      ft_dob: '1994-03-15',
+      ft_languages: 'English',
+      ft_tool_ops: 'Operations Management',
+      ft_tool_lean: 'Lean Six Sigma',
+      ft_np: '1 month',
+      ft_salary: '20',
+      ft_years: '1',
+      ft_resume: 'Richard_Najem_Resume.pdf',
+      /* Already had a value that differs from the CV: must survive untouched. */
+      ft_pre_np: '2 months',
+      ft_pre_licence: 'DXB-9931',
+    },
+    types: {
+      ft_cover: 'contenteditable', ft_skills: 'datalist', ft_dob: 'date-native',
+      ft_languages: 'select-multiple', ft_tool_lean: 'checkbox-group',
+      ft_np: 'aria-combobox', ft_salary: 'number', ft_years: 'number-years',
+      ft_resume: 'file-upload (unlabelled)',
+      ft_pre_np: 'pre-filled (not overwritten)', ft_pre_licence: 'pre-filled (learned)',
+    },
+    /* The page's own values are the user's answers: learn them, never replace. */
+    expectMemory: { 'licence number': 'dxb-9931', 'notice period': '2 months' },
+    /* The site's search box sits in the same form and must stay empty — filling
+     * it would replace the search the user ran. */
+    expectEmpty: ['ft_search'],
+  },
+  {
     name: 'SPA Multi-step (late mount)',
     file: 'demo/fixtures/form-spa.html',
     /* Step 2 mounts only after clicking #spa_next — exercises the
@@ -186,8 +233,9 @@ const FIXTURES = [
       spa_years: null,
     },
     types: { spa_city: 'spa-late-text', spa_linkedin: 'spa-late-url' },
-    /* step-1 fields stay detected (hidden ≠ removed) + summary maps to CV. */
-    expectCounts: { profile: 6, memory: 0, question: 1, unknown: 0, total: 7 },
+    /* step-1 fields stay detected (hidden ≠ removed); summary and "how many
+     * years" both answer from the CV now, so there is no AI-only question. */
+    expectCounts: { profile: 7, memory: 0, question: 0, unknown: 0, total: 7 },
     spaNext: true,
   },
 ];
@@ -280,6 +328,13 @@ function readStateExpr(idList) {
         const el = doc.getElementById(id);
         if (!el) continue;
         if (el.type === 'checkbox' || el.type === 'radio') out[id] = el.checked ? (el.value || true) : '';
+        /* A file input's .value is "C:\\fakepath\\…" or empty — the attached
+         * file's name is what proves the resume actually made it onto the form. */
+        else if (el.type === 'file') out[id] = (el.files && el.files[0]) ? el.files[0].name : '(no file)';
+        /* A multi-select's .value is the first selected *value*, not the label
+         * the user sees — read the option texts so the assertion is about what
+         * was chosen, not about the markup's encoding. */
+        else if (el.tagName === 'SELECT' && el.multiple) out[id] = [...el.selectedOptions].map((o) => String(o.textContent || '').trim()).join(', ');
         else out[id] = el.value != null ? el.value : (el.textContent || '');
       }
     };
@@ -352,6 +407,7 @@ async function main() {
         salaryExpectation: '20,000 AED',
         startDate: 'Immediately', noticePeriod: '1 month',
         citizenship: 'Yes', visaSponsorship: 'No', howHeard: 'LinkedIn',
+        dateOfBirth: '1994-03-15',
         summary: 'Efficiency-Driven Operations & IT Specialist with 6+ years of experience.',
         skills: 'Operations Management, B2B Sales, Lean Six Sigma',
         education: 'B.S. in Biology (Pre-Med) — Lebanese American University (LAU)',
@@ -396,6 +452,21 @@ async function main() {
       await pg.send('Runtime.enable');
       await sleep(1200);
 
+      /* A form section the page unhides on demand ("+ Add experience") is the
+       * real-world case where fields appear after the on-load fill already ran;
+       * click it the way a user would, then let the rescan/fill path reach them. */
+      if (fixture.reveal) {
+        const revealed = await evalIn(pg, `(() => {
+          const btn = document.querySelector(${JSON.stringify(fixture.reveal)});
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`).catch(() => false);
+        console.log(revealed
+          ? `    ↻  clicked ${fixture.reveal} → extra fields revealed`
+          : `    ⚠  could not find ${fixture.reveal}`);
+      }
+
       if (fixture.spaNext) {
         await evalIn(pg, `document.getElementById('spa_next').click()`);
         console.log('    ↻  clicked Next → step 2 mounts late (MutationObserver path)');
@@ -435,6 +506,27 @@ async function main() {
         if (ok) summary[type].filled++;
       }
 
+      /* Controls the extension must refuse by rule (a site search box). */
+      for (const id of fixture.expectEmpty || []) {
+        const vals = await evalIn(pg, readStateExpr([id])).catch(() => ({}));
+        const actual = vals && vals[id];
+        check(`left the site's search control untouched (${id})`, !actual, { actual });
+      }
+
+      /* Values the page already had must reach the answer memory, otherwise a
+       * form that arrives pre-filled teaches JobHunter nothing. */
+      if (fixture.expectMemory) {
+        const mem = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['memory'])).memory || [])()`).catch(() => []);
+        for (const [needle, want] of Object.entries(fixture.expectMemory)) {
+          /* Exact labelKey: another fixture's "Notice period or joining
+           * availability" must not satisfy the "Notice period" assertion. */
+          const hit = (mem || []).find((m) => String(m.labelKey || '').toLowerCase() === needle);
+          check(`learned the pre-filled answer for "${needle}"`,
+            !!hit && String(hit.value || '').toLowerCase().includes(want),
+            hit ? hit.value : 'no memory entry');
+        }
+      }
+
       /* Exact detection-count assertions from the widget's data-counts. */
       if (fixture.expectCounts) {
         const raw = await evalIn(pg, `(() => {
@@ -456,6 +548,47 @@ async function main() {
       await evalIn(browserConn, `chrome.tabs.remove(${page.id})`).catch(() => {});
       await sleep(400);
     }
+
+    /* ── Never-run list: a blocked page must refuse every action ────────────
+     * scan() and autopilot already refused here, but Fill, the AI passes and
+     * learning reached the content script directly and ran anyway. This checks
+     * the gate end to end on a real page, through the same messages the popup
+     * uses. */
+    console.log('\n━━━ Never-run sites ━━━');
+    const blockedUrl = `http://127.0.0.1:${SITE_PORT}/fixtures/form-profile-details.html`;
+    await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(blockedUrl)}`, { method: 'PUT' });
+    await waitForTarget((t) => t.type === 'page' && t.url.includes('form-profile-details.html'), 15000);
+    await sleep(2000);
+
+    const blockedResults = await evalIn(swConn, `(async () => {
+      const store = await chrome.storage.local.get(['settings']);
+      const s = store.settings || {};
+      s.blockedSites = ['127.0.0.1'];
+      await chrome.storage.local.set({ settings: s });
+      const [tab] = await chrome.tabs.query({ url: 'http://127.0.0.1:${SITE_PORT}/fixtures/form-profile-details.html' });
+      if (!tab) return { error: 'no tab' };
+      await chrome.tabs.sendMessage(tab.id, { type: 'settings-updated' }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 600));
+      const fill = await chrome.tabs.sendMessage(tab.id, { type: 'fill' }).catch((e) => ({ error: String(e && e.message) }));
+      const ai = await chrome.tabs.sendMessage(tab.id, { type: 'ai-answer' }).catch((e) => ({ error: String(e && e.message) }));
+      const learn = await chrome.tabs.sendMessage(tab.id, { type: 'learn' }).catch((e) => ({ error: String(e && e.message) }));
+      const [run] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => ({
+          company: (document.getElementById('exp_company') || {}).value || '',
+          city: (document.getElementById('current_city') || {}).value || '',
+          widget: !!document.getElementById('jaf-root'),
+        }),
+      });
+      return { fill, ai, learn, page: run && run.result };
+    })()`);
+
+    const br = blockedResults || {};
+    check('blocked site: Fill refuses', br.fill && br.fill.filled === 0, br.fill);
+    check('blocked site: AI pass refuses', br.ai && br.ai.error === 'blocked', br.ai);
+    check('blocked site: learn refuses', br.learn && br.learn.learned === 0, br.learn);
+    check('blocked site: page left untouched', br.page && br.page.company === '' && br.page.city === '', br.page);
+    check('blocked site: widget removed', br.page && br.page.widget === false, br.page);
 
     console.log(`\n${'═'.repeat(60)}`);
     console.log('  Field-type matrix:');

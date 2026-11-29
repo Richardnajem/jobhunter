@@ -12,6 +12,28 @@
   </style>
 </head>
 <body>
+  <!--
+    Page furniture a real LinkedIn posting has, and that the autopilot must
+    NEVER click: the site header's own links ("Review your profile" matches the
+    old substring text search for "review" exactly), the posting's Save /
+    Follow / Message buttons, a "Show more" expander and the results list's
+    pagination. Every click on one of these is counted in __decoyClicks so the
+    E2E can prove the run clicked none of them.
+  -->
+  <header role="banner">
+    <a href="#" id="decoy-review" class="decoy">Review your profile</a>
+    <a href="#" id="decoy-jobs" class="decoy">My jobs</a>
+  </header>
+  <nav role="navigation">
+    <a href="#" id="decoy-nextpage" class="decoy">Next page</a>
+  </nav>
+  <div class="posting-actions">
+    <button type="button" id="decoy-save" class="decoy">Save</button>
+    <button type="button" id="decoy-follow" class="decoy">Follow</button>
+    <button type="button" id="decoy-message" class="decoy">Message</button>
+    <button type="button" id="decoy-more" class="decoy">Show more</button>
+  </div>
+
   <!-- One LinkedIn posting. Easy Apply opens a 3-step modal; a normal Apply
        opens the employer's form in a NEW tab (the handoff path). -->
   <div class="job-details-jobs-unified-top-card">
@@ -75,6 +97,11 @@
     window.__applyClicks = 0;
     window.__submits = 0;
     window.__externals = 0;
+    window.__decoyClicks = 0;
+
+    Array.prototype.forEach.call(document.querySelectorAll('.decoy'), function (el) {
+      el.addEventListener('click', function () { window.__decoyClicks++; });
+    });
 
     apply.addEventListener('click', function () {
       window.__applyClicks++;

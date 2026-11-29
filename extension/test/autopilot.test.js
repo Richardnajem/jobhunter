@@ -178,6 +178,90 @@ test('findByText returns null when nothing matches', () => {
   assert.equal(A._internal.findByText([], [fakeRoot([])]), null);
 });
 
+/*
+ * Random-button regressions.
+ *
+ * Every case below was a real wrong click: a posting's own Save / Follow /
+ * Message buttons, the header's "Review your profile" (which the old substring
+ * search matched for the hint "review"), and the results list's "Next page"
+ * pagination matched for "next".
+ */
+test('controls that are never a step forward are refused for every role', () => {
+  const A = loadAutopilot();
+  const labels = ['Save', 'Save job', 'Follow', 'Message', 'Share', 'Show more', 'Next page', 'Apply filters', 'Dismiss', 'Back'];
+  for (const label of labels) {
+    for (const role of ['apply', 'next', 'submit']) {
+      assert.equal(A._internal.isUsableControl(fakeEl({ text: label }), role), false, `${label} / ${role}`);
+    }
+  }
+  assert.equal(A._internal.isUsableControl(fakeEl({ text: 'Next' }), 'next'), true);
+  assert.equal(A._internal.isUsableControl(fakeEl({ text: 'Easy Apply' }), 'apply'), true);
+});
+
+test('disabled and aria-disabled controls are never clicked', () => {
+  const A = loadAutopilot();
+  const disabled = fakeEl({ text: 'Next' });
+  disabled.disabled = true;
+  assert.equal(A._internal.isUsableControl(disabled, 'next'), false);
+  assert.equal(A._internal.isUsableControl(fakeEl({ text: 'Next', attrs: { 'aria-disabled': 'true' } }), 'next'), false);
+});
+
+test('controls inside the site header/nav/footer are not used', () => {
+  const A = loadAutopilot();
+  const inNav = fakeEl({ text: 'Apply now', tag: 'a' });
+  inNav.closest = (sel) => (String(sel).includes('nav') ? inNav : null);
+  assert.equal(A._internal.insidePageChrome(inNav), true);
+  assert.equal(A._internal.isUsableControl(inNav, 'apply'), false);
+
+  /* …but the same control inside a dialog is fine: Easy Apply's footer is in a
+   * dialog, not in the site's footer. */
+  const inDialog = fakeEl({ text: 'Next' });
+  inDialog.closest = (sel) => (String(sel).includes('dialog') ? inDialog : null);
+  assert.equal(A._internal.isUsableControl(inDialog, 'next'), true);
+});
+
+test('a control already clicked in this run is not offered again', () => {
+  const A = loadAutopilot();
+  const el = fakeEl({ text: 'Next' });
+  assert.equal(A._internal.isUsableControl(el, 'next'), true);
+  A._internal.clickElement(el);
+  assert.equal(A._internal.isUsableControl(el, 'next'), false);
+});
+
+test('text matching needs a whole word, so "preview" is not "review"', () => {
+  const A = loadAutopilot();
+  assert.equal(A._internal.textMatchScore('next', 'next'), 3);
+  assert.equal(A._internal.textMatchScore('continue to next step', 'next'), 1);
+  assert.equal(A._internal.textMatchScore('next page', 'next'), 2);
+  assert.equal(A._internal.textMatchScore('preview', 'review'), 0);
+  assert.equal(A._internal.textMatchScore('preview', 'preview'), 3);
+});
+
+test('the text fallback prefers an exact label over a partial one', () => {
+  const A = loadAutopilot();
+  const partial = fakeEl({ text: 'Apply now' });
+  const exact = fakeEl({ text: 'Easy Apply' });
+  const root = fakeRoot([partial, exact]);
+  assert.equal(A._internal.findByText(['easy apply', 'apply'], [root], 'apply'), exact);
+});
+
+test('the text fallback never offers the header link or the pagination control', () => {
+  const A = loadAutopilot();
+  const headerLink = fakeEl({ text: 'Review your profile', tag: 'a' });
+  headerLink.closest = (sel) => (String(sel).includes('nav') || String(sel).includes('header') ? headerLink : null);
+  const nextPage = fakeEl({ text: 'Next page', tag: 'a' });
+  const modalNext = fakeEl({ text: 'Review', attrs: { 'aria-label': 'Review your application' } });
+  const root = fakeRoot([headerLink, nextPage, modalNext]);
+  /* LinkedIn's next hints are what the button in the Easy Apply footer uses. */
+  const found = A._internal.findByText(
+    ['continue to next step', 'review your application', 'review'],
+    [root],
+    'next'
+  );
+  assert.equal(found, modalNext);
+  assert.equal(A._internal.findByText(['next'], [fakeRoot([nextPage])], 'next'), null);
+});
+
 test('queryCandidates honours selector order and stops at the first hit', () => {
   const A = loadAutopilot();
   const el = fakeEl({ text: 'x' });

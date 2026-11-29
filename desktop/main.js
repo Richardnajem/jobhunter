@@ -42,7 +42,9 @@ let ocrWin = null;
 
 const storeFile = () => path.join(app.getPath('userData'), 'jobhunter-store.json');
 
-const SNAPSHOT_KEYS = ['settings', 'profile', 'memory', 'tracker', 'jobs', 'lessons', 'errors', 'tabRuns'];
+/* runSteps is kept so the dashboard can show the browser's live step timeline;
+ * it is written by the extension and never edited here. */
+const SNAPSHOT_KEYS = ['settings', 'profile', 'memory', 'tracker', 'jobs', 'lessons', 'errors', 'tabRuns', 'runSteps'];
 
 function loadStore() {
   try {
@@ -324,6 +326,55 @@ function queueCommand(type, payload) {
   return pendingCommand;
 }
 
+/*
+ * Console → browser READ-ONLY queries (which tabs are open, what fields a page
+ * has). Kept apart from the command channel above on purpose: a query must not
+ * replace or cancel a pending run, and a run must not swallow a query.
+ *
+ * The answer comes back through /query-result, so console:query can await it and
+ * time out with a plain explanation instead of a spinner.
+ */
+let pendingQuery = null;
+let querySeq = 0;
+let pendingQueryResolve = null;
+const QUERY_TIMEOUT_MS = 12000;
+const QUERY_TYPES = ['tabs.list', 'fields.probe'];
+
+function queueQuery(type, payload) {
+  const t = String(type || '');
+  if (!QUERY_TYPES.includes(t)) {
+    return Promise.resolve({ ok: false, error: `the console cannot ask the browser for "${t}"` });
+  }
+  if (pendingQueryResolve) {
+    // A second query supersedes the first (both are read-only and instant).
+    try { pendingQueryResolve({ ok: false, error: 'superseded by a newer query' }); } catch (_) {}
+    pendingQueryResolve = null;
+  }
+  querySeq += 1;
+  const query = {
+    id: 'q' + Date.now().toString(36) + '-' + querySeq,
+    type: t,
+    payload: payload || {},
+    queuedAt: Date.now(),
+  };
+  pendingQuery = query;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (pendingQuery && pendingQuery.id === query.id) pendingQuery = null;
+      pendingQueryResolve = null;
+      resolve({
+        ok: false,
+        error: 'the browser did not answer in time — check that the extension is loaded and the browser is running',
+      });
+    }, QUERY_TIMEOUT_MS);
+    pendingQueryResolve = (result) => {
+      clearTimeout(timer);
+      pendingQueryResolve = null;
+      resolve(result);
+    };
+  });
+}
+
 function json(res, code, body, extraHeaders) {
   const headers = Object.assign({
     // The extension's calls come from a chrome-extension:// origin, so the
@@ -419,6 +470,28 @@ function startBridge() {
       return json(res, 200, { ok: true, command: pendingCommand });
     }
 
+    /* -------- console → browser read-only queries (see queueQuery) -------- */
+    if (req.method === 'GET' && pathname === '/query') {
+      return json(res, 200, { ok: true, query: pendingQuery });
+    }
+
+    if (req.method === 'POST' && pathname === '/query-result') {
+      const raw = await readBody(req);
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch (_) {
+        return json(res, 400, { ok: false, error: 'body was not valid JSON' });
+      }
+      const id = String((body && body.id) || '');
+      const result = (body && body.result) || { ok: false, error: 'no result' };
+      if (pendingQuery && (!id || id === pendingQuery.id)) pendingQuery = null;
+      if (pendingQueryResolve) {
+        try { pendingQueryResolve(result); } catch (_) { /* console closed */ }
+      }
+      return json(res, 200, { ok: true });
+    }
+
     if (req.method === 'POST' && pathname === '/command-result') {
       const raw = await readBody(req);
       let body = null;
@@ -470,7 +543,13 @@ function registerIpc() {
       lessons: (store.lessons || []).length,
       errors: (store.errors || []).length,
       runs: (store.tabRuns || []).length,
+      steps: (store.runSteps || []).length,
     },
+    /* The browser's own step log, newest last — what the dashboard shows live. */
+    steps: (store.runSteps || []).slice(-400),
+    stepsAt: (store.runSteps || []).length
+      ? (store.runSteps[store.runSteps.length - 1].at || 0)
+      : 0,
     boardIds: JB.BOARDS.map((b) => b.id),
     presets: { text: M.textPresets(), vision: M.visionPresets(), pair: M.pairRecommendation() },
     command: commandState(),
@@ -493,6 +572,9 @@ function registerIpc() {
     state: commandState(),
   }));
   ipcMain.handle('console:commandStatus', () => commandState());
+  /* Read-only browser questions: "which tabs are open?", "what fields does
+   * this tab have?". Never queues a run. */
+  ipcMain.handle('console:query', (e, { type, payload }) => queueQuery(type, payload || {}));
 
   ipcMain.handle('console:jobs', async () => ({ jobs: await St.getJobs() }));
   ipcMain.handle('console:jobUpdate', async (e, { id, patch }) => ({ jobs: await St.updateJob(id, patch || {}) }));

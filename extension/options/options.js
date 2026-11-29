@@ -48,6 +48,7 @@ async function load() {
   renderMemoryCount();
   renderResume();
   renderTracker();
+  renderStorageHealth().catch(() => {});
 }
 
 async function saveSettings() {
@@ -721,11 +722,87 @@ $('data-import-file').addEventListener('change', async (e) => {
   e.target.value = '';
 });
 
+/*
+ * Storage health: the worker owns the merged failure list (its own failures plus
+ * every report a content script or the popup sent before it closed). Ask it; if
+ * it is unreachable, fall back to this page's own list plus the session mirror so
+ * the panel still says something true rather than nothing.
+ */
+async function readStorageHealth() {
+  let report = null;
+  try {
+    report = await extApi.runtime.sendMessage({ type: 'storage-health' });
+  } catch (_) {
+    report = null;
+  }
+  if (!report || !Array.isArray(report.failures)) {
+    const own = (St.getStorageHealth && St.getStorageHealth()) || { failures: [] };
+    let mirrored = [];
+    try {
+      const res = await extApi.storage.session.get(['storageFailureLog']);
+      mirrored = (res && res.storageFailureLog) || [];
+    } catch (_) {}
+    const all = mirrored.concat(own.failures || []);
+    all.sort((a, b) => (a.at || 0) - (b.at || 0));
+    report = { failures: all, lastFailureAt: all.length ? all[all.length - 1].at : 0 };
+  }
+  let bytes = null;
+  try {
+    if (extApi.storage.local.getBytesInUse) bytes = await extApi.storage.local.getBytesInUse(null);
+  } catch (_) {}
+  return { failures: report.failures || [], bytes };
+}
+
+function formatBytes(n) {
+  if (typeof n !== 'number' || !isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function renderStorageHealth() {
+  const { failures, bytes } = await readStorageHealth();
+  const summary = $('health-summary');
+  const used = formatBytes(bytes);
+  if (!failures.length) {
+    summary.textContent = used ? `All writes succeeded · ${used} stored` : 'All writes succeeded';
+    summary.className = 'status ok';
+  } else {
+    const newest = failures[failures.length - 1];
+    summary.textContent = `${failures.length} failed write${failures.length === 1 ? '' : 's'}` +
+      (used ? ` · ${used} stored` : '') + ` · newest: ${newest.message}`;
+    summary.className = 'status err';
+  }
+  const list = $('health-list');
+  list.innerHTML = '';
+  for (const item of failures.slice().reverse()) {
+    const row = document.createElement('div');
+    row.className = 'log-entry error';
+    const ts = document.createElement('span');
+    ts.className = 'log-ts';
+    ts.textContent = new Date(item.at || 0).toLocaleString();
+    const msg = document.createElement('span');
+    msg.className = 'log-msg';
+    msg.textContent = item.message || 'unknown storage error';
+    row.append(ts, msg);
+    list.appendChild(row);
+  }
+}
+
+$('health-refresh').addEventListener('click', async () => {
+  await renderStorageHealth();
+});
+
+document.querySelectorAll('.tab').forEach((btn) => {
+  if (btn.dataset.tab === 'data') btn.addEventListener('click', () => { renderStorageHealth().catch(() => {}); });
+});
+
 $('data-wipe').addEventListener('click', async () => {
   if (!confirm('Delete ALL data (profile, memory, settings)? This cannot be undone.')) return;
   await extApi.storage.local.clear();
   load();
   flashStatus('data-status', 'All data deleted');
+  renderStorageHealth().catch(() => {});
 });
 
 /* ------------------------------ resume tab ------------------------------ */

@@ -87,6 +87,62 @@ test('checkbox consent classification', () => {
   assert.equal(res.kind, 'consent');
 });
 
+/*
+ * Cities are not countries.
+ *
+ * `dubai` and `abu dhabi` sat in the UAE alias group, so `optionCanon` made the
+ * two equal: a City dropdown could answer "Dubai" for a CV that says "Abu
+ * Dhabi". The country still resolves from the "UAE" token in the value.
+ */
+test('matchesOption: a different city never matches', () => {
+  assert.equal(D.matchesOption('Dubai', 'Abu Dhabi, UAE'), false);
+  assert.equal(D.matchesOption('Abu Dhabi', 'Dubai, UAE'), false);
+  assert.equal(D.matchesOption('Sharjah', 'Abu Dhabi'), false);
+});
+
+test('matchesOption: the right city and its country still match', () => {
+  assert.equal(D.matchesOption('Abu Dhabi', 'Abu Dhabi, UAE'), true);
+  assert.equal(D.matchesOption('Abu Dhabi (AUH)', 'Abu Dhabi, UAE'), true);
+  assert.equal(D.matchesOption('United Arab Emirates', 'Abu Dhabi, UAE'), true);
+});
+
+/*
+ * A site search / filter / sort box is never an application field: filling it
+ * replaces the query or the filters the user picked (the error log showed the
+ * CV's location being typed into a "Search" box and its suggestion list).
+ */
+function fakeEl(attrs, tag) {
+  const a = attrs || {};
+  return {
+    tagName: tag || 'INPUT',
+    type: a.type || 'text',
+    getAttribute: (k) => (k in a ? a[k] : null),
+    closest: () => null,
+  };
+}
+
+test('isSiteSearchControl: search boxes are recognised by attribute', () => {
+  assert.equal(D.isSiteSearchControl(fakeEl({ type: 'search' }), ''), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({ role: 'searchbox' }), ''), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({ placeholder: 'Search jobs' }), ''), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({ name: 'keywords' }), ''), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({ id: 'job-search-input' }), ''), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({ 'data-testid': 'filter-toggle' }), ''), true);
+});
+
+test('isSiteSearchControl: a bare Search/Filter label counts', () => {
+  assert.equal(D.isSiteSearchControl(fakeEl({}), 'Search'), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({}), 'Filter by Jobs'), true);
+  assert.equal(D.isSiteSearchControl(fakeEl({}), 'Sort by date'), true);
+});
+
+test('isSiteSearchControl: real questions and fields are left alone', () => {
+  assert.equal(D.isSiteSearchControl(fakeEl({ placeholder: 'e.g. Abu Dhabi' }), 'Current location / city'), false);
+  assert.equal(D.isSiteSearchControl(fakeEl({}), 'How did you search for this job?'), false);
+  assert.equal(D.isSiteSearchControl(fakeEl({ name: 'firstName' }), 'First name'), false);
+  assert.equal(D.isSiteSearchControl(fakeEl({}, 'TEXTAREA'), 'Search experience'), false);
+});
+
 /* ---------------- batch answer salvage ---------------- */
 
 require('../lib/prompt.js');
@@ -308,6 +364,13 @@ test('resolveProfileValue: a stored answer wins, and one undated role still coun
   assert.equal(D.resolveProfileValue('yearsExperience', { basics: { yearsExperience: '12' } }), '12');
   assert.equal(D.resolveProfileValue('yearsExperience', { basics: {}, experiences: [{ title: 'x' }] }), '1');
   assert.equal(D.resolveProfileValue('yearsExperience', { basics: {}, experiences: [] }), '');
+
+  /* Eight months of dated history is not "0 years": stating 0 on an
+   * application is a false claim, so any dated history answers at least 1. */
+  assert.equal(D.resolveProfileValue('yearsExperience', {
+    basics: {},
+    experiences: [{ title: 'Coordinator', startDate: '2024-11', endDate: '2025-07' }],
+  }), '1');
 });
 
 test('resolveProfileValue: nationality falls back to country, never to the work-authorization flag', () => {

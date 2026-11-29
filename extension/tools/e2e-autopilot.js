@@ -472,15 +472,17 @@ async function main() {
       check('each result reports fields filled', results.some((r) => r.filled > 0), results.map((r) => r.filled));
       /*
        * Safety, stated honestly: every queued tab either parked before Submit
-       * for review, or stopped with a *named* reason (the stalled fixture walks
-       * into the step cap because its Next button is inert). What must never
-       * happen is a tab that ends with no explanation at all.
+       * for review, or stopped with a *named* reason. The stalled fixture's Next
+       * button is inert, and the run now recognises "this control did nothing"
+       * on the second look instead of clicking the same inert button until the
+       * step cap — so the named reason may be the cap or the stalled control.
+       * What must never happen is a tab that ends with no explanation at all.
        */
       check('every queued tab either stopped before Submit or named why it stopped',
         results.every((r) => r.awaitingUser === true || (r.stopReason || '').trim().length > 0),
         results.map((r) => ({ awaitingUser: r.awaitingUser, stopReason: r.stopReason })));
-      check('the stalled tab reports the safety cap rather than silence',
-        results.some((r) => /safety cap/i.test(r.stopReason || '')),
+      check('the stalled tab names the control that did nothing (or the cap), never silence',
+        results.some((r) => /safety cap/i.test(r.stopReason || '') || /still on screen, unchanged/i.test(r.stopReason || '')),
         results.map((r) => r.stopReason));
       /*
        * Opera GX ships its own start page (GX Corner), so the skipped list is

@@ -470,7 +470,11 @@
       const stored = b.yearsExperience;
       if (stored != null && String(stored).trim()) return String(stored).trim();
       const years = totalExperienceYears(profile);
-      if (years > 0) return String(Math.floor(years));
+      /* Never answer "0". A candidate with eight months of dated history has
+       * experience — flooring that to 0 states a fact that is not true, and
+       * "0 years of experience" on an application is worse than a blank box.
+       * One is the floor for any history the dates support. */
+      if (years > 0) return String(Math.max(1, Math.floor(years)));
       // No dated history: count the roles instead of leaving it blank.
       const roles = (profile && profile.experiences) || [];
       if (roles.length === 1) return '1';
@@ -1037,6 +1041,26 @@
       return c;
     }
 
+    /*
+     * A section heading is not a field label.
+     *
+     * "Add your experience" repeats as: a group heading (`Experience (+ Add)`)
+     * and then the row's own inputs ("Company", "Job title", dates). The child
+     * label below used to return the heading, so every input in the section got
+     * the same label — the fill then tried to put the whole employment history
+     * into a one-line "Company" box and gave up, leaving the row empty. When the
+     * wrapper holds more than one control, a heading-shaped label names the
+     * group, not this field; the placeholder/name further down is the real label.
+     */
+    const SECTION_HEADING_RE = /^(work |professional |employment |job |relevant |career |academic |education )?(experience|history|employment|education|qualifications|background|details|personal details|additional information|personal information|profile|contact information|contact details)$/;
+    const isSectionHeading = (labelText) => {
+      const t = S.normalizeText(labelText)
+        .replace(/\b(optional|required|if any|if applicable)\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return !!t && SECTION_HEADING_RE.test(t);
+    };
+
     // Walk up the tree up to 6 levels to find question headings/labels across
     // React trees (Indeed, Greenhouse, HiBob, Workday)
     for (let p = el.parentElement, depth = 0; p && depth < 6; p = p.parentElement, depth++) {
@@ -1058,13 +1082,17 @@
         const heading = p.querySelector && p.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"]');
         if (heading && heading !== el && heading.textContent.trim()) {
           const ht = text(heading.textContent);
-          if (ht && ht.length < 200 && !isSpewText(ht)) return ht;
+          /* "Details" / "Profile" above a group of controls titles the section,
+           * not this input — keep walking, the field's own label is nearer. */
+          const groupHeading = cCount > 1 && isSectionHeading(ht);
+          if (ht && ht.length < 200 && !isSpewText(ht) && !groupHeading) return ht;
         }
         // Labeled child inside a question/field wrapper
         const child = p.querySelector('label, .label, [class*="label" i], [class*="question" i], [class*="title" i], [class*="prompt" i], [data-qa*="question" i], [data-testid*="question" i]');
         if (child && child !== el) {
           const t = text(child.textContent);
-          if (t && t.length < 200 && !isSpewText(t) && !hasControls(child)) return t;
+          const groupHeading = cCount > 1 && isSectionHeading(t);
+          if (t && t.length < 200 && !isSpewText(t) && !hasControls(child) && !groupHeading) return t;
         }
       }
 
@@ -1074,7 +1102,11 @@
         const t = text(prev.textContent);
         if (t && t.length < 200 && !hasControls(prev) && !isSpewText(t)) {
           const prevCls = String(prev.className || '').toLowerCase();
-          if (
+          /* `<h3>Profile</h3><form>…` above a group of controls is the page's
+           * section title, not this field's label. */
+          if (cCount > 1 && isSectionHeading(t)) {
+            /* keep walking */
+          } else if (
             prev.tagName === 'LABEL' || prev.tagName === 'TH' || prev.tagName === 'TD' || prev.tagName === 'LEGEND' ||
             prev.tagName === 'H1' || prev.tagName === 'H2' || prev.tagName === 'H3' || prev.tagName === 'H4' ||
             /label|legend|heading|question|title|field-label|prompt/.test(prevCls) ||
@@ -1083,7 +1115,7 @@
           ) {
             return t;
           }
-          if (t.length <= 80 && !/[.!?][\s]/.test(t) && !t.endsWith('.')) {
+          if (!(cCount > 1 && isSectionHeading(t)) && t.length <= 80 && !/[.!?][\s]/.test(t) && !t.endsWith('.')) {
             if (!prev.querySelector('input, textarea, select')) return t;
           }
         }
@@ -1132,8 +1164,70 @@
 
   /* ----------------------------- classification ----------------------------- */
 
+  /*
+   * A site search / filter / sort control is not an application field.
+   *
+   * The user's error log showed the fill pass answering a page's "Search" box
+   * and a typeahead with the CV's location, then failing on the suggestion
+   * list — and, on a results page, considering the filter checkboxes. Typing
+   * into those changes the site's own query: the search they ran, the filters
+   * they picked. `isResultsListPage()` blocks a recognised results page, but a
+   * company page, an ATS job list and a posting with a header search bar are
+   * not one, so the rule has to be about the control itself.
+   *
+   * Attribute evidence (type/role/search form) is deliberately broader than
+   * label evidence: a label only counts when it STARTS with the word, so a real
+   * question such as "How did you search for this job?" is still a question.
+   */
+  const SEARCH_ATTR_RE = /\b(search|query|keyword|keywords|filter|refine|sort|typeahead|autocomplete)\b/i;
+  const SEARCH_LABEL_RE = /^(search|find|query|keywords?|filter|sort|refine)\b/i;
+
+  function isSiteSearchControl(el, label) {
+    try {
+      if (!el || !el.getAttribute) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      const type = String(el.type || '').toLowerCase();
+      if (type === 'search') return true;
+      if (String(el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
+      if (el.closest && el.closest('form[role="search"], [role="search"], search')) return true;
+      const attrs = [
+        el.getAttribute('name'),
+        el.getAttribute('id'),
+        el.getAttribute('aria-label'),
+        el.getAttribute('placeholder'),
+        el.getAttribute('data-testid'),
+        el.getAttribute('data-qa'),
+      ].filter(Boolean).join(' ');
+      if (attrs && SEARCH_ATTR_RE.test(attrs)) return true;
+      /* A bare "Search" / "Filter by…" label. Never a full question: only the
+       * leading word counts, and only for a control that is not a textarea. */
+      if (tag !== 'TEXTAREA' && label && SEARCH_LABEL_RE.test(String(label).trim())) return true;
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function classify(el, ctx) {
     let label = getLabelFor(el);
+    /*
+     * Search/filter/sort controls are reported as their own kind so every fill
+     * path can refuse them by name (content.js) instead of patterning on their
+     * labels — the popup then shows why nothing was typed there.
+     */
+    if (isSiteSearchControl(el, label)) {
+      return {
+        el,
+        label,
+        labelKey: S.normalizeText(label),
+        kind: 'search',
+        profileKey: null,
+        profileValue: null,
+        memoryValue: null,
+        autocomplete: '',
+        sensitive: false,
+      };
+    }
     // File inputs that survived collectCandidates' isResume gate are resume
     // uploads BY CONSTRUCTION. Reclassifying their (often generic — "Drop
     // your file", "Additional files") labels would drop them to 'unknown'
@@ -1320,12 +1414,59 @@
   function fillDateElement(el, value, fmt) {
     const d = parseDateValue(value);
     if (!d) return false;
-    const str = formatDateForField(el, d, fmt);
+
+    /*
+     * A date field accepts exactly one format, and the page does not tell you
+     * which until it rejects the wrong one (a masked input keeps "mm/dd/yyyy",
+     * a native control empties itself on a bad value, a JS-validated field
+     * marks itself invalid). So: try the best guess, READ IT BACK, and fall
+     * through the plausible formats only while the field still looks empty.
+     */
+    const yyyy = String(d.getFullYear());
+    const yy = yyyy.slice(2);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const candidates = [];
+    const push = (s) => { if (s && !candidates.includes(s)) candidates.push(s); };
+    push(formatDateForField(el, d, fmt));
+    push(`${yyyy}-${mm}-${dd}`);
+    push(`${dd}/${mm}/${yyyy}`);
+    push(`${mm}/${dd}/${yyyy}`);
+    push(`${dd}-${mm}-${yyyy}`);
+    push(`${dd}/${mm}/${yy}`);
+    push(`${mm}/${dd}/${yy}`);
+    push(`${dd} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]} ${yyyy}`);
+
+    /* What the field looks like when it took nothing: empty, or still the
+     * placeholder mask. Anything else is a value. */
+    const maskOf = () => String((el.getAttribute && el.getAttribute('placeholder')) || '').toLowerCase();
+    const looksUnfilled = () => {
+      const cur = String(el.value == null ? '' : el.value).trim();
+      if (!cur) return true;
+      const mask = maskOf();
+      if (mask && cur.toLowerCase() === mask) return true;
+      if (/^(dd|mm|yyyy|yy)([^a-z]+(dd|mm|yyyy|yy))+$/i.test(cur)) return true;
+      if (el.validity && el.validity.badInput) return true;
+      return false;
+    };
+
     setFilling(true);
     try {
-      try { el.focus(); } catch (_) {}
-      setNativeValue(el, str);
-      dispatchEvents(el, str);
+      let applied = false;
+      for (const str of candidates) {
+        try { el.focus(); } catch (_) {}
+        setNativeValue(el, str);
+        dispatchEvents(el, str);
+        if (!looksUnfilled()) { applied = true; break; }
+      }
+      if (!applied) {
+        /* Nothing stuck (a readOnly mask with a dead formatter, a control that
+         * only accepts a picker click). Put the best guess back so the user
+         * can see what was attempted, and report the truth to the caller —
+         * "a date was attempted" is not "a date was filled". */
+        setNativeValue(el, candidates[0]);
+      }
+      const filledOk = applied;
       // Close any calendar popup that opened, and blur like a real user.
       setTimeout(() => {
         try {
@@ -1344,7 +1485,7 @@
     } finally {
       setFilling(false);
     }
-    return true;
+    return filledOk;
   }
 
   /* ------------------------------- filling ------------------------------- */
@@ -1370,10 +1511,29 @@
     }
   }
 
+  /*
+   * A <select> value must be set through HTMLSelectElement's own setter: React
+   * (and every framework that patches `value`) tracks the property on the
+   * prototype, and assigning `el.value = x` after `selectedIndex` can leave
+   * the framework's state on the placeholder while the DOM looks right.
+   */
+  function setSelectValue(el, optionValue) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+      if (desc && desc.set) desc.set.call(el, optionValue);
+      else el.value = optionValue;
+    } catch (_) {
+      try { el.value = optionValue; } catch (__) {}
+    }
+  }
+
   const SYNONYMS = [
     [['yes', 'y', 'true', 'authorized', 'eligible', 'require', 'will require', 'i will', 'i do', 'agreed'], 'yes'],
     [['no', 'n', 'false', 'not authorized', 'ineligible', 'do not require', 'will not require', 'i will not', 'i do not', 'none'], 'no'],
-    [['uae', 'united arab emirates', 'dubai', 'abu dhabi', 'ae', 'are'], 'uae'],
+    /* The cities are here so a COUNTRY select still resolves from a CV that
+     * stores "Abu Dhabi" — but they must never stand in for each other, which
+     * is what CITY_ALIASES guards in matchesOption. */
+    [['uae', 'united arab emirates', 'emirates', 'dubai', 'abu dhabi', 'ae', 'are'], 'uae'],
     [['usa', 'us', 'united states', 'united states of america', 'usa'], 'usa'],
     [['uk', 'united kingdom', 'great britain', 'england', 'gb', 'gbr'], 'uk'],
     [['ca', 'canada', 'can'], 'canada'],
@@ -1419,11 +1579,32 @@
     return null;
   }
 
+  /*
+   * Cities in the UAE synonym group make the country resolvable from a city
+   * value — and, without this guard, also made Dubai and Abu Dhabi equal, so a
+   * City dropdown could select the wrong city ("no option matched" in one log,
+   * a silently wrong city in another). Two different cities never match; a city
+   * and a country still do.
+   */
+  const CITY_ALIASES = new Set([
+    'dubai', 'abu dhabi', 'sharjah', 'ajman', 'al ain', 'fujairah',
+    'ras al khaimah', 'umm al quwain',
+  ]);
+
+  function cityOf(text) {
+    const head = String(text == null ? '' : text).split(',')[0];
+    const n = S.normalizeText(head);
+    return CITY_ALIASES.has(n) ? n : '';
+  }
+
   function matchesOption(optionText, value) {
     const a = S.normalizeText(optionText);
     const b = S.normalizeText(value);
     if (!a || !b) return false;
     if (a === b) return true;
+    const cityA = cityOf(optionText);
+    const cityB = cityOf(value);
+    if (cityA && cityB && cityA !== cityB) return false;
     // Very short values (country codes "AE", option values "-1" → "1")
     // must match EXACTLY — substring matching makes "6 10".includes("1")
     // true and selects the placeholder option. 2-char country codes still
@@ -1534,6 +1715,188 @@
         item.setAttribute('data-value', selectedOption.value);
       }
     }
+  }
+
+  /*
+   * ---------------------------- async pickers ----------------------------
+   *
+   * A custom combobox is asynchronous by nature: the menu mounts after a click
+   * (often in a portal), and a country/typeahead list is fetched from the
+   * server only once you type. The synchronous path below tries once and gives
+   * up, which is why dropdowns "were not filled": the option existed 120 ms
+   * later, after the run had moved on to the next field.
+   *
+   * These helpers wait for the list, type to filter it, click the matching
+   * option, and then READ THE CONTROL BACK — a pick only counts when the
+   * control shows the option, never because a click was dispatched.
+   */
+  const PICKER_WAIT_MS = 1600;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const OPTION_SELECTORS = [
+    '[role="listbox"] [role="option"]',
+    '[role="option"]',
+    'ul[role="listbox"] > li',
+    '.select__menu [role="option"]',
+    '.select__option',
+    '[class*="option-item"]',
+    '[class*="dropdown-item"]',
+    '[class*="menu-item"]',
+    '[class*="select-option"]',
+    '[class*="select__option"]',
+    '.b-select__option',
+    '.b-dropdown__item',
+    '.b-menu-item',
+    '.ts-dropdown .option',
+    '[data-qa*="option"]',
+    '[data-testid*="option"]',
+    'div[data-radix-popper-content-wrapper] [role="option"]',
+  ];
+
+  /** Every visible option-like element on the page, portals and shadow roots
+   * included, with the text a user would read. */
+  function visibleOptions() {
+    const out = [];
+    const seen = new Set();
+    let roots = [document];
+    try { roots = [document, ...collectRoots(document)]; } catch (_) { /* older build */ }
+    for (const scope of roots) {
+      for (const sel of OPTION_SELECTORS) {
+        let nodes = [];
+        try { nodes = Array.from(scope.querySelectorAll(sel)); } catch (_) { continue; }
+        for (const n of nodes) {
+          if (seen.has(n)) continue;
+          const visible = n.offsetParent !== null || n.offsetHeight > 0;
+          if (!visible) continue;
+          const text = String(n.textContent || n.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!text || text.length > 120) continue;
+          seen.add(n);
+          out.push({ el: n, text });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * What the control currently SHOWS (not what a hidden input holds). This is
+   * the only trustworthy success signal for a custom select.
+   */
+  function comboboxText(el) {
+    if (!el) return '';
+    if (el.tagName === 'SELECT') {
+      const o = el.options[el.selectedIndex];
+      return o ? String(o.textContent || '').trim() : '';
+    }
+    /* A hidden/wrapped <select> is the real state for TomSelect, Select2 and
+     * most design-system selects — check it before the cosmetic layer. */
+    try {
+      const holder = el.closest && el.closest('.ts-wrapper, .select2, .choices, [class*="select-container"], [class*="select-wrapper"]');
+      const linked = holder && holder.querySelector('select');
+      if (linked && linked.selectedIndex >= 0 && linked.options[linked.selectedIndex]) {
+        return String(linked.options[linked.selectedIndex].textContent || '').trim();
+      }
+    } catch (_) {}
+    if (el.tagName === 'INPUT') return String(el.value || '').trim();
+    const active = el.getAttribute && el.getAttribute('aria-activedescendant');
+    if (active) {
+      const root = ownRoot(el);
+      const node = (root.getElementById && root.getElementById(active)) || document.getElementById(active);
+      if (node) return String(node.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    return String(el.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** Type into a typeahead without the blur that would close its menu. */
+  function typeInto(el, value) {
+    setNativeValue(el, value);
+    try { el.focus(); } catch (_) {}
+    try { el.dispatchEvent(new Event('focus', { bubbles: true })); } catch (_) {}
+    try { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })); } catch (_) {}
+    try {
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
+    } catch (_) {
+      try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (__) {}
+    }
+    try { el.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true })); } catch (_) {}
+  }
+
+  /** Click an option the way a user does — pointer, mouse, then click. */
+  function clickOption(node) {
+    try { node.scrollIntoView && node.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+    try { node.focus && node.focus(); } catch (_) {}
+    try { node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })); } catch (_) {}
+    try { node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (_) {}
+    try { node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (_) {}
+    try { node.click(); } catch (_) {}
+  }
+
+  /**
+   * Async, verified fill for a custom combobox. Returns true only when the
+   * control displays the value afterwards.
+   */
+  async function fillCustomComboboxAsync(el, value) {
+    const v = String(value == null ? '' : value);
+    if (!el || !v) return false;
+    if (matchesOption(comboboxText(el), v)) return true;
+
+    setFilling(true);
+    try {
+      /* A typeahead needs the text BEFORE the list can have the option: the
+       * word you type is the query the server filters on. */
+      const input = el.tagName === 'INPUT' ? el : el.querySelector('input:not([type="hidden"])');
+      if (input && !input.readOnly && !input.disabled) typeInto(input, v);
+
+      try { el.focus(); } catch (_) {}
+      try {
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        el.click();
+      } catch (_) {}
+
+      /* Wait for the list. It may be a portal rendered a frame later, or a
+       * fetch that takes a few hundred milliseconds. */
+      const deadline = Date.now() + PICKER_WAIT_MS;
+      let options = [];
+      while (Date.now() < deadline) {
+        options = visibleOptions();
+        if (options.length) break;
+        await sleep(70);
+      }
+      if (!options.length) return false;
+
+      const match = options.find((o) => matchesOption(o.text, v));
+      if (!match) return false;
+
+      clickOption(match.el);
+
+      /* Read it back. The menu closing is not proof; the control's text is. */
+      for (let i = 0; i < 14; i++) {
+        await sleep(60);
+        if (matchesOption(comboboxText(el), v)) return true;
+      }
+      return false;
+    } finally {
+      setFilling(false);
+    }
+  }
+
+  /**
+   * The async twin of fillElement, for the paths that can await (fillLocal and
+   * therefore autopilot + popup). Two things it fixes over the sync version:
+   * the picker is awaited and verified, and the date is retried in the other
+   * plausible formats when the field rejects the first one. Everything else is
+   * exactly fillElement — there is one implementation per control type.
+   */
+  async function fillElementAsync(el, value) {
+    if (!el) return false;
+    /* Dates are handled by fillElement first (see its comment); only a genuine
+     * combobox — not one that happens to open a calendar — is awaited here. */
+    if (el.tagName !== 'SELECT' && isPicker(el) && !isDateField(el)) {
+      const ok = await fillCustomComboboxAsync(el, value);
+      if (!ok) Log.skip('picker SKIP: no option matched ' + JSON.stringify(String(value).slice(0, 60)));
+      return ok;
+    }
+    return fillElement(el, value);
   }
 
   /**
@@ -1706,20 +2069,36 @@
 
     if (!v) { Log.skip(dbg + ' SKIP: empty value'); return false; }
     if (!el) { Log.skip(dbg + ' SKIP: null element'); return false; }
+    /* A one-line input takes one line. Guarding here covers every writer, so a
+     * verbose model answer (a paragraph stitched from the CV header) can never
+     * end up in a 60-character address box. Textareas are untouched. */
+    if (el.tagName === 'INPUT' && v.indexOf('\n') !== -1) {
+      Log.skip(dbg + ' SKIP: multi-line value will not fit a one-line field');
+      return false;
+    }
     if (el.disabled) { Log.skip(dbg + ' SKIP: element is disabled'); return false; }
     if (isCaptchaField(el)) { Log.skip(dbg + ' SKIP: CAPTCHA response field — never filled'); return false; }
+
+    /*
+     * Dates first. A date control often also carries aria-haspopup (it opens a
+     * calendar), so testing "picker" first sent it down the dropdown path,
+     * looked for a list of options that never existed, and reported a failure
+     * while the calendar sat there untouched. A `<select>` of months is the one
+     * date-ish control that is genuinely a list, and it is excluded here.
+     */
+    // Date fields (incl. Oracle's masked readOnly inputs) get their own path.
+    if (isDateField(el)) {
+      const parsed = parseDateValue(v) != null;
+      const ok = fillDateElement(el, v);
+      if (!ok && !parsed) Log.skip(dbg + ' SKIP: could not parse date value ' + JSON.stringify(v));
+      else if (!ok) Log.skip(dbg + ' SKIP: date field rejected ' + JSON.stringify(v) + ' in every format (it is still empty)' + (el.readOnly ? ' — the field is readOnly, pick it with the page\'s own calendar' : ''));
+      else Log.ok(dbg + ' OK DATE: set to "' + show(el.value) + '"');
+      return ok;
+    }
 
     if (isPicker(el) && el.tagName !== 'SELECT') {
       const ok = fillCustomCombobox(el, v);
       if (!ok) Log.skip(dbg + ' SKIP: custom combobox — no matching option for ' + JSON.stringify(v));
-      return ok;
-    }
-
-    // Date fields (incl. Oracle's masked readOnly inputs) get their own path.
-    if (isDateField(el)) {
-      const ok = fillDateElement(el, v);
-      if (!ok) Log.skip(dbg + ' SKIP: could not parse date value ' + JSON.stringify(v));
-      else Log.ok(dbg + ' OK DATE: set to "' + show(el.value) + '"');
       return ok;
     }
 
@@ -1762,7 +2141,7 @@
           tracker.setValue(prev);
         }
         el.selectedIndex = opt.index;
-        el.value = opt.value;
+        setSelectValue(el, opt.value);
         dispatchEvents(el, opt.value);
         updateCustomSelectUI(el, opt);
       } finally {
@@ -2080,6 +2459,7 @@
     planCheckboxPicks,
     fillCheckboxGroup,
     getLabelFor,
+    isSiteSearchControl,
     stripControlText,
     optionCanon,
     classify,
@@ -2089,6 +2469,10 @@
     isDateField,
     parseDateValue,
     fillElement,
+    fillElementAsync,
+    fillCustomComboboxAsync,
+    comboboxText,
+    visibleOptions,
     fillRadioGroup,
     fillDateElement,
     matchesOption,

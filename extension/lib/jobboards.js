@@ -888,12 +888,24 @@
     const wanted = title.toLowerCase();
     const stateLine = CARD_STATE_RE.test(footer)
       || cardLines(card).some((line) => line.toLowerCase() !== wanted && CARD_STATE_RE.test(line));
+    /*
+     * LinkedIn's results cards carry a two-line snippet of the description.
+     * It is real text from the posting, so the matcher can read more than a
+     * title before a run opens anything — the full body is read later, in the
+     * posting's own tab, and replaces this.
+     */
+    const snippet = firstText(card, [
+      '.job-search-card__snippet',
+      '[class*="job-snippet" i]',
+      '[class*="snippet" i]',
+    ]);
     return {
       jobId,
       url: href,
       title,
       company: classCompany || textCompany,
       location: classLocation || textLocation,
+      description: snippet,
       easyApply: /\beasy apply\b/i.test(text),
       applied: stateLine,
       source: 'linkedin-card',
@@ -933,6 +945,7 @@
         title: cleanTitle(firstText(node, ['a.jobtitle', 'h2 a', 'h2']) || nodeText(link)),
         company: firstText(node, ['[data-testid="company-name"]', '.companyName', '.css-1saizt3']),
         location: firstText(node, ['[data-testid="text-location"]', '.companyLocation', '.css-1p0sjhy']),
+        description: firstText(node, ['.job-snippet', '[class*="snippet" i]']),
         easyApply: /\beasily apply\b|\beasy apply\b/i.test(text),
         applied: /\bapplied\b/i.test(text),
         source: 'indeed-card',
@@ -989,6 +1002,7 @@
         title: title.slice(0, 300),
         company: String((raw && raw.company) || '').replace(/\s+/g, ' ').trim().slice(0, 200),
         location: String((raw && raw.location) || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+        description: String((raw && raw.description) || '').replace(/\s+/g, ' ').trim().slice(0, 1200),
         easyApply: !!(raw && raw.easyApply),
         applied: !!(raw && raw.applied),
         board: board.id,

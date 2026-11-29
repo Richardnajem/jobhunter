@@ -41,7 +41,7 @@ Electron, LM Studio (OpenAI-compatible) for local AI. No cloud, no accounts.
 | `extension/content/autopilot.js` | Orchestrator: page classification, control finding, **submit gate**, step loop |
 | `extension/content/detector.js` | Finds and classifies fields |
 | `extension/content/widget.js` | The in-page ⚡ button |
-| `extension/popup/` | Popup: *This page* view + *Tabs & Autopilot* view |
+| `extension/popup/` | Popup: **three tabs** — *Page*, *Apply* (autopilot + registered jobs + advanced, one panel) and *Progress* (live step timeline, run history, console sync) |
 | `extension/options/options.html/.js` | Original settings tabs (CV, Resume, Memory, Tracker, AI, Autofill, Logs, Data) |
 | `extension/options/panels.js` | **The new tabs**: Models, Autopilot, Learning, Errors, desktop sync. Own IIFE |
 | `extension/scripts/build.js` | Copies runtime files → `dist/extension`; **add new runtime files to `RUNTIME_FILES`** |
@@ -58,11 +58,21 @@ Electron, LM Studio (OpenAI-compatible) for local AI. No cloud, no accounts.
 
 | I want to change… | Edit |
 |---|---|
-| Which fields are found / how labels are read | `extension/content/detector.js` |
+| Which fields are found / how labels are read | `extension/content/detector.js` (`computeLabelFor`; a group heading such as "Experience" is never a field's label — see `isSectionHeading`) |
+| A failed save the user must be told about | `extension/lib/storage.js` (`reportWriteFailure`) → `extension/background.js` (`storageHealthReport`) → Settings → Data ("Storage health") and the popup's warning line |
+| Which widget types are proven to fill (contenteditable, datalist, native date, multi-select, checkbox group, ARIA combobox, number) | `extension/tools/e2e-field-matrix.js` (`FIXTURES`) + `extension/demo/fixtures/form-field-types.html` |
+| Which answers are *learned* from what the user types | `extension/content/content.js` (`scheduleCapture`, `capturedValue`, `doCapture`) |
+| Which controls autopilot may click (roles, refusals, dialog scoping, no re-click) | `extension/content/autopilot.js` (`NEVER_CONTROL_RE`, `isUsableControl`, `activeScope`, `findByText`, `findControl`) |
+| One question, one answer / answer-memory clean-up | `extension/lib/storage.js` (`saveMemoryEntry`, `pruneMemoryDuplicates`) |
+| What a results page may and may not do (read only — never fill, never change sort/filters) | `extension/content/content.js` (`isResultsListPage` → `blockedHere`) |
+| Which answers are learned from values **already on the page** (pre-filled forms) | `extension/content/content.js` (`learnPrefilled`, `PREFILL_SKIP_RE`); called by `fillAll` and before every autopilot step |
+| When an existing value may be replaced | `extension/content/content.js` (`shouldFill`, `filledByUs`) |
 | How fields get filled | `extension/content/content.js` |
 | Add a job board or fix its selectors | `extension/lib/jobboards.js` (add one object to `BOARDS`) |
 | The apply/step sequence, the submit gate, delays | `extension/content/autopilot.js` |
-| Which job title/description counts as "a match for my CV" | `extension/lib/matching.js` (families, weights, seniority, exclude list) |
+| Which job title/description counts as "a match for my CV" | `extension/lib/matching.js` (families, weights, seniority, exclude list; a title with no family hit is rescued by family keywords in the **description**, capped at 60) |
+| The registered-jobs list and the user's apply / not-for-me decision | `extension/lib/storage.js` (`saveJob` keeps score/reason/description/decision; `setJobDecision`) + `extension/popup/popup.js` (the list, “Apply to my picks” → `autopilot.apply-jobs`) |
+| Reading a posting's own description before applying | `extension/content/autopilot.js` (`readJob`, `read-job` message) + `extension/background.js` (`readPostingDescription`, inside `runPostingsSequentially`) |
 | Reading a results list into postings (cards, Easy Apply / Applied badges) | `extension/lib/jobboards.js` (`jobsFromSearchDocument`, `isSearchResults`) |
 | The search run: results page → CV matches → open each posting → apply | `extension/background.js` (`collectSearchMatches`, `startAutoApplying`) |
 | The one results page a run opens (filters → URL, forced to page 1) | `extension/lib/searchurl.js` (`build`, `pageOne`, `sameSearch`) |
@@ -75,11 +85,14 @@ Electron, LM Studio (OpenAI-compatible) for local AI. No cloud, no accounts.
 | Add an LLM provider / model preset | `extension/lib/models.js` + `extension/background.js` (`llmComplete`) |
 | Text vs. vision model routing | `extension/background.js` (`llmComplete` role block) + `lib/models.js` (`resolveVisionModel`) |
 | All-tabs scan / run-all queue | `extension/background.js` (`scanAllTabs`, `runAutopilotOnTabs`) |
+| The **Advanced apply** tab (read my tabs, tick them, run with the local text + vision models) | `extension/popup/popup.js` (`scanAdvancedTabs`, `renderAdvancedTabs`, `advRun`) + `extension/background.js` (`tabEligibility` `allowUnrecognized`, `runAutopilotOnTabs` `advanced` + `override`) |
 | Popup behaviour | `extension/popup/popup.js` |
+| The popup's **Progress** tab (live steps, run history, console sync) | `extension/popup/popup.js` (`recordStep`, `renderSteps`, `renderRunHistory`, `syncNow`) + its section in `popup.html` |
+| The desktop console's theme (palette, accents, card/topbar treatment) | `desktop/renderer/styles.css` — tokens in `:root`, refresh overrides in the `UI refresh` block at the end |
 | A settings tab | `extension/options/panels.js` (+ its section in `options.html`) |
 | Logging / structured errors | `extension/lib/jaflog.js`, then `errors` store in `storage.js` |
 | Desktop console view | `desktop/renderer/app.js` |
-| Desktop ↔ extension sync | `desktop/main.js` (`startBridge`, `/sync`, `/snapshot`, `/health`) |
+| Desktop ↔ extension sync | `desktop/main.js` (`startBridge`, `/sync`, `/snapshot`, `/health`) + `background.js` (`scheduleBridgePush`, the `storage.onChanged` listener) |
 | Screen OCR filler | `desktop/renderer/ocr.js` |
 
 ## Build & test
@@ -94,6 +107,7 @@ npm run verify:ui  # boots the console, walks all 10 views, fails on render erro
 npm run e2e        # browser E2E: field matrix + autopilot + AI + login/vault (--gx for Opera GX)
 npm run e2e:gx     # the same suites inside Opera GX itself
 npm run e2e:one-page # one search page at page 1 → jobs worked one at a time (real browser, openssl)
+npm run e2e:health # a failed save → worker → Settings → Data + the popup's warning (real browser)
 npm run e2e:search # results page → CV matches → Easy Apply + external apply, real browser
                    # (needs openssl for a local https://www.linkedin.com; set CHROME_PATH to a
                    #  Chromium that supports CDP Extensions.loadUnpacked — branded Chrome 137+
@@ -141,7 +155,19 @@ Electron window, then fixed and re-verified. Keep them in mind when editing.
 | The run rebuilt the search from settings, throwing away the filter chips the user had picked (industries have no setting) | `background.js` (`ensureSearchTab`) | fixed (an open results page is adopted as-is; only its page offset is reset — settings build the page only when none is open) |
 | Only the cards near the viewport were read, because LinkedIn virtualises its results list | `content/autopilot.js` (`expandJobs`) + `background.js` (`collectSearchMatches`) | fixed (the list is scrolled until the card count stops growing, then read) |
 | A second run re-sent applications to postings already applied to; an external apply's tracker row carried the employer URL, so the posting was invisible to any "already applied" check | `background.js` (`collectSearchMatches`), `content/autopilot.js` (`jobUrl`), `lib/storage.js` (`addTrackerEntry`) | fixed (dedupe against tracker + job history, and the tracker row now stores the posting URL) |
-| A run on 10 tabs said "9 failed" with no reason: discarded tabs, PDFs and store pages were queued and then failed injection | `background.js` (`isScriptableUrl`, `ensureContentInTab`, `injectionAdvice`) + console `renderRunReport` | fixed (unscriptable tabs are skips with a reason, a discarded tab is reloaded once, and the console lists every tab's reason instead of a bare count) |
+| A run on 10 tabs said "9 failed" with no reason: discarded tabs, PDFs and store pages were queued and then failed injection | `background.js` (`isScriptableUrl`, `ensureContentInTab`, `injectionAdvice`) + console `renderRunReport` | fixed (unscriptable tabs are skips with a reason, and the console lists every tab's reason instead of a bare count) |
+| **A run clicked the posting's own buttons.** `findByText` returned the first element whose label merely *contained* a hint, across the whole page, in document order — so on a LinkedIn posting the header's "Review your profile" matched "review", and Save / Follow / Message / Show more / a "Next page" link were all clickable. It also kept clicking page controls after an Apply that opened no form | `content/autopilot.js` (`findByText`, `isUsableControl`, `activeScope`, `runApplyLoop`) | fixed (search is scoped to an open dialog; a candidate must be visible, enabled, not site chrome, not a known non-action, and not already clicked with the same label — LinkedIn's single footer button changes label, so label-aware, not element-only; a page with no form stops instead of clicking its furniture; the stop is named). `tools/e2e-search-apply.js` asserts zero clicks on the fixture's decoys |
+| **Answers typed in a row were lost.** One `pendingCaptureEl` slot and one timer meant tabbing First name → Email → Phone kept replacing the pending field, and a 300 ms *global* `lastLearned` throttle dropped whichever capture came second — only the last answer was ever remembered | `content/content.js` (`scheduleCapture`, `doCapture`, pagehide flush) | fixed (a timer per field, every pending field flushed on unload, and only an identical label+value saved moments ago is skipped) |
+| **Two saves at the same moment lost one.** Every list write is read-modify-write; overlapping answer saves (capture + prefilled + AI + unload flush) read the same list and each wrote its own copy back | `lib/storage.js` (`serialized`, `SERIALIZED_WRITERS`) | fixed (all list writers chained — the same guarantee `appendRunStep` already had) |
+| **A failed write vanished silently.** `set()` ended in `.catch(() => {})`, so a quota overflow (resume file + 3000 answers + logs near the 10 MB default), a serialisation error or "extension context invalidated" lost data with no trace | `lib/storage.js` (`set`, `getStorageHealth`), `manifest.json` | fixed (`set` reports success/failure, the last 20 failures are kept and warned; `unlimitedStorage` added) |
+| **The same question sat in the memory twice with different answers.** The memory keyed on (question + value), so "Notice period?" had "1 month" and "2 months" rows and the fill took whichever sorted first | `lib/storage.js` (`saveMemoryEntry`, `pruneMemoryDuplicates`) | fixed (one row per normalised question; a new value replaces it and the old one moves to `previousValues`; start-up pass merges rows an older build stored) |
+| **An on-load fill changed the search.** On a results page the fill pass could tick "Easy Apply", change the date window or type in the keyword box — silently replacing the search the user picked | `content/content.js` (`isResultsListPage` → `blockedHere`) | fixed (a results list is read-only: fill/answer/learn all refuse with a named reason; also denied as clickable controls in autopilot). Pinned by `tools/e2e-search-apply.js` §2a |
+| **The browser's extension Errors panel filled with normal fill notes.** `JafLog.skip` wrote to `console.warn`, and warnings are exactly what that panel collects, so "already filled", "pass-2 filled 0", the checkbox and picker skips buried the real failures (user screenshot of a full Errors list). One message also carried its own `[JAF]` prefix on top of the logger's | `lib/jaflog.js` (`CONSOLE_FN`), `content/content.js` (`jafLog` fallback), `content/detector.js` (picker message) | fixed (`skip` → `console.debug`; still stored as `skip`, so Settings → Logs keeps every reason; only real failures stay warn/error and in the Errors tab) |
+| **A site search box was filled with the CV, and the filter rail was considered.** The fill pass answered a page's "Search" box / typeahead with the CV's location and then failed on the suggestion list, and it evaluated the filter checkboxes ("7k", "Filter by Jobs") | `content/detector.js` (`isSiteSearchControl` → kind `search`), `content/content.js` (fill/AI/learn refuse it, `counts()` keeps it out of "unknown") | fixed (type=search, `role=searchbox`, a search form, or a name/id/placeholder containing search/query/keyword/filter/sort/typeahead marks the control; a bare "Search"/"Filter by…" label also counts, a full question does not. `isResultsListPage()` only knows recognised result pages; this rule is about the control) |
+| **"Dubai" and "Abu Dhabi" were the same answer.** Both sat in the UAE alias group, so a City dropdown could select the wrong city (one log shows the picker refusing `Abu Dhabi, UAE`, another would have silently picked Dubai) | `content/detector.js` (`SYNONYMS`, `CITY_ALIASES` in `matchesOption`) | fixed (two different cities never match; a city still resolves a Country select, because the country is what that field asks for) |
+| **Every input in a form section got the section's heading as its label.** In an "Experience (+ Add)" block the detector returned the group heading (`Experience (Optional)` / the page's `Details` / `Profile` H3) as the label of each row input, so `Company` was answered with the whole employment history — which does not fit a one-line box, so the row stayed empty. `edu_school`/`exp_company`/`exp_title` were affected | `content/detector.js` (`computeLabelFor` → `isSectionHeading`, used in the heading, child-label and previous-sibling branches) | fixed (a heading-shaped label inside a wrapper with more than one control names the group, not the field, so the input's own placeholder/name is used: `School name`, `Degree`, `Company`, `Job title`). `e2e-field-matrix.js` proves it — the matrix went from 100/102 to 102/102 and the fixture's fill count rose 12 → 22 |
+| **A failed save was only visible in a console nobody opens.** `set()` reported failures and the worker kept a list, but no surface read it; a content script's report died with its tab | `lib/storage.js` (`reportWriteFailure`), `background.js` (`storage-write-failed`, `storage-health`, session mirror), `options/options.html` + `.js` (Data → Storage health), `popup` (`#storage-warning`) | fixed (page failures message the worker, the worker merges + mirrors to `storage.session` so an MV3 restart does not lose them, Settings → Data lists every failure with its time and the bytes stored, and the popup shows a red line the first time the user opens it) |
+| **Pages refreshed on their own.** Reading tabs (or any run) `tabs.reload()`-ed every tab the browser had discarded — LinkedIn, Indeed and anything else in the background. A run also `tabs.update()`-ed the user's own results page back to page 1. And a desktop-console command was remembered only in the worker, so every MV3 restart re-ran the whole auto-apply (tabs opening, search page resetting) | `background.js` (`ensureContentInTab`, `ensureSearchTab`, `bridgePollCommands`) | fixed (a discarded tab is a named skip; page 1 of a deeper search opens in a new background tab, the user's page is never touched; the handled command id is persisted and a command older than 15 min is ignored). `test/one-page-run.test.js` asserts no reloads/navigations, including after a worker restart |
 
 Known limits (deliberate, not bugs): matching is deterministic (title families +
 CV keywords, no LLM), so a creatively-worded title can be skipped — the popup
@@ -160,6 +186,31 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
 
 ## Gotchas
 
+* **The console's "Live run" panel is fed by `runSteps`.** The browser owns that
+  log (`lib/storage.js` → `appendRunStep`, cap 400) and `exportAll()` ships it
+  with every bundle under an export-only key, so importing a bundle never
+  overwrites the steps of the run in progress. `background.js`
+  `scheduleBridgePush()` is *throttled* (800 ms settle, 2.5 s floor): a plain
+  debounce was reset by each step and the console sat on stale text. The console
+  stores `runSteps` as a peer key (`desktop/main.js` `SNAPSHOT_KEYS`), exposes it
+  as `steps`/`stepsAt` from `console:bundle`, and `renderer/app.js`
+  `liveTick()` re-renders `#live-steps` every 2 s — a run counts as live while
+  its last step is < 90 s old. Don't rebuild the whole dashboard on that tick:
+  it would fight the filter box. `desktop/tools/verify-ui.js` covers it,
+  including a step pushed while the window is open.
+* **"Never run on these sites" means never.** `settings.blockedSites` (Settings →
+  Autofill, one host per line; the popup's "Don't run on this site" adds the
+  current host) is checked by `blockedHere()` in `content/content.js`, which
+  gates **every** action a page can trigger: `scan`/widget render, `fillAll`,
+  `answerQuestions`, `askVisionAssist` and `learnAll`, plus the run preflight in
+  `content/autopilot.js` (before the AI preflight, so a blocked page costs no
+  model call) and both background gates (`autopilot.start`, the search-apply
+  queue). Adding a new content-script action means adding it to `blockedHere()`'s
+  reach — the popup passes messages straight to the page, so a missing check
+  silently runs the extension where the user said not to. `e2e-field-matrix.js`
+  proves it: with `127.0.0.1` blocked, Fill returns 0 filled, the AI pass returns
+  `error: 'blocked'`, learning returns 0, the page stays empty and the widget is
+  removed.
 * **Content-script load order is load-bearing.** `lib/api.js` → `schema.js` →
   `storage.js` → `jaflog.js` → `prompt.js` → `models.js` → `jobboards.js` →
   `learning.js` → `detector.js` → `widget.js` → `content.js` → `autopilot.js`.
@@ -189,8 +240,9 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   already open — left from a run that stopped for the user's Submit, or the
   user's own tab — is worked in place rather than opened a second time. An open
   results page (any board) is **adopted**: its own keywords and filter chips are
-  kept and only the page offset is reset, so Settings is a fallback, not an
-  override. Before reading, the virtualised list is scrolled until the card count
+  kept, so Settings is a fallback, not an override. A list already on page 1 is
+  used where it is; a deeper page is re-opened on page 1 **in a new background
+  tab** — the extension never reloads or navigates the page the user is on. Before reading, the virtualised list is scrolled until the card count
   stops growing (`expand-jobs`), and postings already in the tracker/job history
   are skipped instead of applied to twice.
   `npm run e2e:one-page` proves all of this in a real browser against a local
@@ -202,6 +254,113 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   That is a stale extension, not a regressed run: reload it from
   `extension/dist/extension` in `chrome://extensions` (Opera GX: `opera://extensions`)
   and the next report names the new version.
+* **Every posting is registered; the user's decision outranks the score.**
+  `collectSearchMatches` stores every card it reads (matched or not) with its
+  score, reason and description, and `saveJob` never overwrites `decision` or
+  downgrades an `applied` row. The popup's list marks a posting `prefer` or
+  `reject`; `startPickedJobs` (`background.js`) applies only to the picks and
+  passes `forced: true`, so the description gate can refresh a pick's score but
+  never refuse it. Do not make the score reject a pick.
+* **Never answer "0 years of experience".** `resolveProfileValue('yearsExperience')`
+  floors the dated history but the floor of eight months is not zero — it
+  returns at least `1` for any history the dates support, and `''` when there
+  is none. `test/detector.test.js` pins both. The same reasoning applies to
+  Yes/No groups: a whole number is not an option, so a group whose options are
+  Yes/No is answered by `boolAnswerFor` (it compares the `N+ years` threshold
+  against the real history) instead of being handed the number.
+* **A multi-answer checkbox group fills only when its own label maps to a
+  profile list** (`Skills`, `Languages`, `Certifications`). The options are
+  ticked when their text appears in that saved list, so nothing is claimed the
+  CV does not say; a free-text group heading ("Tools you have used") is left to
+  the AI. `demo/fixtures/form-field-types.html` is the fixture that proves this
+  (`<legend>Skills</legend>` + three boxes).
+* **A field that already has a value is never overwritten — it is learned.**
+  `shouldFill(el, overwrite)` only returns true for an existing value when that
+  element is in `filledByUs`, i.e. **we** wrote it this page session. So
+  `autofill.overwrite` means "refresh my own fills", and a pre-filled answer the
+  user or the site put there is left alone. Before this, overwrite on replaced a
+  real "2 months" notice period with the CV's "1 month" and the answer was gone
+  before it could be learned. Everything already on the page is read into the
+  answer memory by `learnPrefilled()` (before the fill, and before every
+  autopilot step) — but never a secret, a consent box, the resume upload, a
+  search/filter box or a paragraph. `demo/fixtures/form-field-types.html`
+  (`ft_pre_np`, `ft_pre_licence`) and the matrix's `expectMemory` pin both halves.
+  The placeholder check runs **before** the overwrite decision: a `<select>`
+  sitting on "Please Select" (value `-1`) is still empty.
+* **A section heading is not a label.** `<h3>Profile</h3><form>…`, `<label>Experience (+ Add)</label><input placeholder="Company">` — a heading-shaped label (`Experience`, `Education`, `Details`, `Personal information`…) inside a wrapper with more than one control describes the group. `computeLabelFor` skips it (heading, child-label and previous-sibling branches alike) and falls through to the input's placeholder/name. Missing one branch is enough to break the whole rule: the previous-sibling fallback ("short text, no controls → label") caught `Profile` after the other two were fixed. `e2e-field-matrix.js`'s *Profile & Details* fixture (rows hidden until its own "+ Add" is clicked) pins it: `School name`, `Degree`, `Company`, `Job title` must resolve to the CV, not to the heading's whole history.
+* **A failed write is a user-facing event.** `StorageLib.set()` returns `false` and records the failure; a page/content script also messages the worker (`storage-write-failed`), which merges it into one list (mirrored to `storage.session`, because the worker is torn down and `storage.local` may be the thing that is full). Settings → Data renders it (`storage-health`), and the popup shows `#storage-warning`. Adding a new write path does not need to do anything — go through `StorageLib` and the reporting follows — but do not swallow a `false` from `set()` in new UI code.
+* **One question, one answer.** `saveMemoryEntry` keys on the normalised
+  question, not on (question + value): a changed answer *replaces* the stored one
+  and the old value goes into `previousValues` (last five). Two rows for one
+  question used to compete and the fill took whichever sorted first.
+  `pruneMemoryDuplicates()` (run from the worker on startup/install) merges rows
+  an older build already wrote. If you ever need per-site answers, add a site
+  key to the entry — do not bring the duplicate rows back.
+* **A skip is not an error.** `JafLog.skip` exists for "why nothing happened" and goes to `console.debug`, because the browser's extension Errors panel lists warnings/errors and a page produces dozens of skips. Only `error` (and `JafLog.fail`, which also files a structured entry) belongs in that panel. If you add a log line that describes normal behaviour, it is a skip.
+* **A results list is read-only.** `isResultsListPage()` (content.js) feeds
+  `blockedHere()`, so on LinkedIn/Indeed results pages fill, AI answers, learning
+  and the widget all refuse with a named reason: the filter rail (Easy Apply,
+  date window, experience level, sort order, keyword box) *is* the user's search,
+  and changing it silently replaces what they asked for. The extension may read
+  the list, scroll it (`expand-jobs`) and open postings — never edit it. Autopilot
+  also refuses every filter/sort control by label (`NEVER_CONTROL_RE`). Filters
+  belong in `autopilot.search.*` (a URL), which is the "unless instructed" path.
+  A company page or an ATS job list is not a recognised results page, so the same
+  rule is applied to the **control**: `isSiteSearchControl()` marks a search box /
+  typeahead / filter / sort as kind `search`, and fill, AI answering and learning
+  all refuse that kind. Do not remove that kind — it is what stopped the CV being
+  typed into a site's search box.
+* **Which controls may be clicked is four checks, not one.** `isUsableControl`
+  wants visible + enabled, a label that is not in `NEVER_CONTROL_RE`, no
+  pagination wording for the `next` role, not the site's chrome
+  (`nav/header/[role=navigation]` — a dialog's footer is fine), and not already
+  clicked *with the same label* (LinkedIn's Easy Apply footer is one button whose
+  label changes, so element identity alone would block step 2). Control searches
+  run inside the open dialog (`activeScope`) whenever one is open. Keep all of
+  this — it is the "it presses random buttons" fix.
+* **Run steps are persisted, not just broadcast.** Every `autopilot-progress`
+  the worker receives (and every queue slot it opens) is written to the
+  `runSteps` store (`storage.js` `appendRunStep`, capped at 400) *before* it is
+  broadcast, and the popup's Progress tab renders from that store. The live feed
+  alone died with the popup, so a user who opened the tab after a run saw
+  "Nothing yet" — that is the bug this fixes. Never render progress from the
+  in-page event only; read `getRunSteps()`.
+* **The AI is preflighted and its result is a step.** With `answerQuestions` on,
+  `autopilot.start` sends `llm.test` once before filling and pushes either
+  `AI ready — <model> is answering` or `AI is configured but not answering: …`,
+  then reports each step's real outcome (`AI answered N question(s)` / `AI
+  answered none — N had no confident answer` / `AI did not answer: <reason>`).
+  Before this, a run that filled 0 printed nothing, so "no model", "endpoint
+  down" and "nothing to add" looked identical. The run never blocks on the
+  check. `tools/e2e-ai-test.js` is the pipeline proof (mock OpenAI-compatible
+  server: open questions, consent, multi-select group, radios, dropdown, number).
+* **Sync is automatic out of the browser, deliberate into it.** The CV and every
+  learned answer are pushed to the console on change (`background.js`
+  `scheduleBridgePush`, debounced 1.2s, fail-soft when the console is closed), so
+  nobody has to press "Push" in Settings. Pulling *from* the console is the
+  dangerous direction — a stale console could revert the user's newest answers —
+  so it only happens (a) when the popup opens and the profile has no name yet
+  (nothing to lose), or (b) when the user presses **Sync CV & answers now** on
+  the Progress tab. Do not make it a blind pull on every open.
+* **The popup has three tabs; Advanced lives inside Apply.** `<nav class="views">`
+  has `page` / `apply` / `progress`, and `switchView(name)` shows `#view-<name>`.
+  The old separate `advanced` panel is now an `.adv-block` nested in
+  `#view-apply` (its `adv-*` ids are unchanged), so anything driving it clicks
+  `.view-btn[data-view="apply"]` — `tools/e2e-search-apply.js` does.
+* **Advanced apply loosens exactly one rule.** `tabEligibility(tab, settings,
+  { allowUnrecognized })` — reached only from `runAutopilotOnTabs` when the
+  payload has BOTH `advanced: true` and an explicit `tabIds` list — lets a tab
+  the user ticked run on a page no adapter recognises (a company's own ATS at
+  `/opportunities/88213`). Blocked sites, system pages, PDFs and results lists
+  are still refused, autopilot still classifies the page and refuses a
+  non-listing/form, and the submit gate is untouched. Never make
+  `allowUnrecognized` reachable without an explicit tab list.
+* **The description gate reads the body, not the card.** A results card only
+  carries a snippet, so before driving a posting `runPostingsSequentially` sends
+  `read-job` to the tab it just opened and re-scores title + description; a body
+  under 160 characters is treated as unreadable (a stub, a sign-in wall) and the
+  list's verdict stands. A skipped posting lands in `descSkipped` (its own group
+  in the popup), not in `results` — it did not fail, it was not the right job.
 * **A results page is a queue, never an application.** `tabEligibility` rejects
   it by name (`search-page`) and `autopilot.start` refuses with a pointer to
   "Apply to matching jobs". The driver reads the cards, scores them against the

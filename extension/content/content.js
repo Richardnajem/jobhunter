@@ -46,7 +46,10 @@
   let fields = [];
   let radioGroups = [];
   let checkboxGroups = [];
-  let lastLearned = 0;
+  /* (labelKey|value) → when it was last saved. Used to ignore a duplicate
+   * capture of the same answer, NOT to rate-limit learning across fields. */
+  const recentSaves = new Map();
+  const RECENT_SAVE_MS = 1500;
   let scanTimer = null;
   let lastAutoFillAt = 0; // cooldown for auto-fill so mutations don't retrigger it constantly
 
@@ -314,6 +317,13 @@
       case 'vision-apply':
         return applyVisionAnswers((args && args.answers) || [], (args && args.labels) || [])
           .then((filled) => ({ filled }));
+      /* Learn the values the page already carries (see learnPrefilled). */
+      case 'learn-prefilled': {
+        (initReady || Promise.resolve()).then(() => {
+          learnPrefilled().then((n) => sendResponse({ learned: n }));
+        });
+        return true; // async
+      }
       case 'learn-one': {
         const row = findRow(args && args.rowId);
         if (!row) return Promise.resolve({ learned: 0 });
@@ -396,7 +406,9 @@
     if (globalThis.JafLog) {
       JafLog.raw(level, msg);
     } else if (level === 'error') console.error('[JAF]', msg);
-    else if (level === 'skip') console.warn('[JAF]', msg);
+    /* A skip explains why nothing was done ("already filled") — debug, never
+     * warn: the browser lists warnings in its extension Errors panel. */
+    else if (level === 'skip') console.debug('[JAF]', msg);
     else console.info('[JAF]', msg);
   }
 
@@ -418,11 +430,48 @@
 
   function isBlockedSite() {
     const host = location.hostname || '';
-    return (settings.blockedSites || []).some((b) => {
-      const blk = String(b).trim().toLowerCase();
-      if (!blk) return false;
-      return host === blk || host.endsWith('.' + blk) || host.includes(blk);
-    });
+    return globalThis.jafBlockedHostMatch
+      ? globalThis.jafBlockedHostMatch(host, settings.blockedSites)
+      : (settings.blockedSites || []).some((b) => String(b).trim().toLowerCase() === String(host).toLowerCase());
+  }
+
+  /*
+   * "Never run on these sites" has to mean never.
+   *
+   * scan() and autopilot already honoured it, but every action that reaches the
+   * content script directly (the popup's Fill button, on-load autofill, the AI
+   * passes, learning) skipped the check and ran on a blocked page anyway. This
+   * is the single gate they all consult now.
+   */
+  /*
+   * Is this page a job-RESULTS list (LinkedIn's jobs search, Indeed's results)?
+   *
+   * A results list is a queue of postings to read, never a form. The filter panel
+   * is full of real controls — "Easy Apply", "Date posted", "Experience level",
+   * sort order — and an on-load fill used to tick and change them, which quietly
+   * replaces the search the user picked. Nothing here is a question about the
+   * user, so nothing is filled, answered or learned on one.
+   */
+  function isResultsListPage() {
+    try {
+      const JB = globalThis.JobBoards;
+      if (JB && typeof JB.isSearchResults === 'function') return !!JB.isSearchResults(location.href);
+    } catch (_) {}
+    return false;
+  }
+
+  function blockedHere() {
+    if (isResultsListPage()) {
+      const host = location.hostname || location.host || 'this page';
+      return {
+        blocked: true,
+        host,
+        reason: 'this is a job-results list — JobHunter reads it and opens postings from it; it never fills it or changes its sort/filters',
+      };
+    }
+    if (!settings || !isBlockedSite()) return null;
+    const host = location.hostname || location.host || 'this page';
+    return { blocked: true, host, reason: `${host} is on the block list — allow it again from the popup` };
   }
 
   function isEnabled() {
@@ -476,7 +525,7 @@
       if (r.kind === 'profile' || r.kind === 'select-profile' || r.kind === 'radio-profile' || r.kind === 'checkbox-profile') profileN++;
       else if (r.kind === 'memory' || r.kind === 'radio-memory' || r.kind === 'checkbox-memory') memoryN++;
       else if (r.kind === 'question') questionN++;
-      else if (!r.sensitive && !/^(resume|consent|checkbox-consent)$/.test(r.kind)) unknownN++;
+      else if (!r.sensitive && !/^(resume|consent|checkbox-consent|search)$/.test(r.kind)) unknownN++;
     }
     return {
       profile: profileN,
@@ -488,6 +537,91 @@
     };
   }
 
+  /*
+   * Field probe — a READ-ONLY report of what this page has and what the engine
+   * would do with each field. Used by the desktop console's "is this page
+   * fillable?" test.
+   *
+   * It writes nothing, clicks nothing and submits nothing: it runs the same
+   * collector and the same value resolution as a real fill and reports the
+   * outcome per field (including the reason a field is skipped). That makes
+   * "the country dropdown does not fill" answerable without guessing — the row
+   * says whether the control is a picker, how many options it currently has,
+   * and whether a profile value matched.
+   */
+  function probeFields() {
+    const ctx = { profile, memory };
+    const rows = [];
+    const common = (el) => ({
+      tag: el && el.tagName ? el.tagName : '',
+      type: el && el.type ? String(el.type).toLowerCase() : '',
+      id: (el && el.id) || '',
+      name: (el && el.name) || '',
+      disabled: !!(el && el.disabled),
+      readOnly: !!(el && el.readOnly),
+    });
+
+    let candidates = [];
+    try { candidates = D.collectCandidates(document); } catch (_) { candidates = []; }
+    for (const el of candidates) {
+      let r = {};
+      try { r = D.classify(el, ctx) || {}; } catch (_) { r = {}; }
+      const options = (() => { try { return D.getAvailableOptions({ el }) || []; } catch (_) { return []; } })();
+      let engineValue = r.profileValue || r.memoryValue || '';
+      if (!engineValue && r.profileKey && D.resolveProfileValue) {
+        try { engineValue = D.resolveProfileValue(r.profileKey, profile) || ''; } catch (_) {}
+      }
+      if (!engineValue) {
+        try { engineValue = findProfileValueForOptions({ el, label: r.label }) || ''; } catch (_) {}
+      }
+      rows.push(Object.assign(common(el), {
+        label: String(r.label || r.labelKey || '').slice(0, 140),
+        kind: r.kind || 'unknown',
+        value: String(el.value == null ? '' : el.value).slice(0, 80),
+        engineValue: String(engineValue).slice(0, 80),
+        options: options.slice(0, 12),
+        optionCount: options.length,
+        picker: !!(D.isPicker && D.isPicker(el)),
+        date: !!(D.isDateField && D.isDateField(el)),
+        lazy: !!(D.isLazyPicker && D.isLazyPicker(el)),
+        sensitive: !!r.sensitive,
+      }));
+    }
+
+    const groups = [
+      ['radio', (() => { try { return D.collectRadioGroups(document, ctx) || []; } catch (_) { return []; } })()],
+      ['checkbox', (() => { try { return D.collectCheckboxGroups(document, ctx) || []; } catch (_) { return []; } })()],
+    ];
+    for (const [kind, list] of groups) {
+      for (const g of list) {
+        const options = (() => { try { return D.getAvailableOptions(g) || []; } catch (_) { return []; } })();
+        rows.push({
+          label: String(g.label || g.labelKey || '').slice(0, 140),
+          kind: g.kind || kind,
+          tag: kind === 'radio' ? 'INPUT' : 'INPUT',
+          type: kind === 'radio' ? 'radio' : 'checkbox',
+          id: '', name: '',
+          value: '',
+          engineValue: String(g.profileValue || g.memoryValue || '').slice(0, 80),
+          options: options.slice(0, 12),
+          optionCount: options.length,
+          picker: false, date: false, lazy: false,
+          sensitive: !!g.sensitive,
+          disabled: false, readOnly: false,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      url: location.href,
+      title: String(document.title || '').slice(0, 200),
+      profileLoaded: !!profile,
+      rows,
+      counts: (() => { try { return counts(); } catch (_) { return null; } })(),
+    };
+  }
+
   function reportBadge() {
     const c = counts();
     const n = c.profile + c.memory + c.questions;
@@ -496,6 +630,44 @@
 
   /* ------------------------------ filling ------------------------------ */
 
+  /*
+   * Elements *this page session* put a value into. "Overwrite" means "refresh
+   * what I wrote" — never "replace what the user or the site already had".
+   * Without this, turning overwrite on let the CV clobber a pre-filled answer
+   * ("2 months" notice period became the profile's "1 month") and the real
+   * answer was lost before it could ever be learned.
+   */
+  const filledByUs = new WeakSet();
+
+  /*
+   * Facts the CV does not contain must never be guessed — by the profile or by
+   * the model. "What is your current salary" is not "expected salary": filling
+   * 20,000 AED into it states a fact about the user that is not true. Leave it
+   * blank and name it in the log instead.
+   */
+  const NEVER_GUESS_RE = /current\s+(salary|pay|ctc)|present\s+(salary|pay|ctc)|last\s+salary|previous\s+salary/i;
+
+  /*
+   * A refusal is not an answer, and neither is a repeated blob.
+   *
+   * The local model happily returns "I'm unable to provide an answer for X
+   * without specific…" and page chrome ("Select product M-Audio…") as if they
+   * were answers. Those were typed into real forms and saved into memory as if
+   * the user had written them, so the junk came back on later applications.
+   * Anything that smells like either is now treated as "no answer".
+   */
+  const AI_REFUSAL_RE = /(i'?m|i am) (unable|sorry)|i (can'?t|cannot) (help|answer|provide|assist|determine)|as an ai\b|without (specific|more|additional) (context|information|details)|not enough (context|information)|unable to (provide|answer|determine)/i;
+
+  function looksLikeJunkAnswer(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t) return true;
+    if (AI_REFUSAL_RE.test(t)) return true;
+    if (t.length > 300) return true;
+    const head = t.slice(0, 16);
+    if (head.length >= 8 && t.split(head).length > 2) return true; // degenerate repetition
+    return false;
+  }
+
   function shouldFill(el, overwrite) {
     if (!el || el.disabled) return false;
     // readOnly pickers AND readOnly masked date inputs (Oracle HCM) are
@@ -503,12 +675,12 @@
     if (el.readOnly && !(D.isPicker && D.isPicker(el)) && !(D.isDateField && D.isDateField(el))) return false;
     const cur = String(el.value || '').trim();
     if (!cur) return true;
-    if (overwrite) return true;
-    // A value that just repeats the placeholder is not a real answer.
+
+    /* A placeholder is not an answer, so it never blocks a fill. This is checked
+     * before the "real value" decision below, otherwise a selected "Please
+     * Select" option (value "-1") would look like an answered field. */
     const ph = el.getAttribute && el.getAttribute('placeholder');
     if (ph && cur === String(ph).trim()) return true;
-    // A select sitting on its placeholder option ("Please Select", "--") is
-    // still empty even when the placeholder option carries a value.
     if (el.tagName === 'SELECT' && el.selectedIndex >= 0) {
       const sel = el.options[el.selectedIndex];
       if (sel) {
@@ -518,7 +690,12 @@
         if (/^[-\[\s]*(please select|select|choose|please choose|select an option|none|n a|na|not selected|pick)[-\]\s.…]*$/i.test(txt)) return true;
       }
     }
-    return false;
+
+    /* Any other non-empty value is a real answer: the user's, the site's, or a
+     * copy of the profile. Only a value **we** wrote may be replaced, so
+     * "overwrite" refreshes our own fills instead of clobbering their data — and
+     * whatever was already there is learned instead (learnPrefilled). */
+    return !!(overwrite && filledByUs.has(el));
   }
 
   /* Every non-empty value we can draw from to fill a form. */
@@ -576,6 +753,16 @@
     const candidates = [];
     const b = (profile && profile.basics) || {};
     if (isLocationField) {
+      /*
+       * A "Country" list only holds countries and a "City" list only holds
+       * cities, so the facet the label names is tried first. Offering "Dubai"
+       * to a country list wasted the one candidate that could match, and the
+       * fall-through then picked whatever else happened to look close.
+       */
+      const wantsCountry = /country|nationality|citizenship/i.test(label);
+      const wantsCity = /city|town|emirate|state|region|province|residence/i.test(label);
+      if (wantsCountry && b.country) candidates.push(b.country);
+      if (wantsCity && b.city) candidates.push(b.city);
       if (b.location) candidates.push(b.location);
       if (b.city) candidates.push(b.city);
       if (b.country) candidates.push(b.country);
@@ -609,14 +796,20 @@
     let filled = 0;
     if (row.radios) {
       let value = row.value || row.profileValue || row.memoryValue || '';
+      const opts = D.getAvailableOptions(row);
+      const isYesNo = opts.length && opts.length <= 4 && opts.every((o) => D.optionCanon(o) === 'yes' || D.optionCanon(o) === 'no');
+      /*
+       * A whole number is not an option. For "3+ years of experience?" the
+       * profile resolves yearsExperience to "6", and handing that to the group
+       * made it fall through to substring matching, which can tick the wrong
+       * radio. A Yes/No group is answered by the boolean reasoner — it compares
+       * the threshold against the real dated history — or not at all.
+       */
+      if (isYesNo && D.optionCanon(value) !== 'yes' && D.optionCanon(value) !== 'no') value = '';
       // Yes/No group with no deterministic value: ask the boolean reasoner
       // (answers authorization / sponsorship / experience / education …
       // questions from CV facts) before giving up.
-      if (!value) {
-        const opts = D.getAvailableOptions(row);
-        const isYesNo = opts.length && opts.length <= 4 && opts.every((o) => D.optionCanon(o) === 'yes' || D.optionCanon(o) === 'no');
-        if (isYesNo) value = D.boolAnswerFor(row.label || row.labelKey || '', profile) || '';
-      }
+      if (!value && isYesNo) value = D.boolAnswerFor(row.label || row.labelKey || '', profile) || '';
       if (value && D.fillRadioGroup(row, value)) {
         filled = 1;
         if (settings.autofill.highlight) row.radios.forEach((r) => D.highlight(r));
@@ -630,6 +823,25 @@
         return 0;
       }
       let value = row.value || row.profileValue || row.memoryValue || '';
+      // A number is not a checkbox option — same rule as the radio groups.
+      if (row.boxes.length <= 2 && D.optionCanon(value) !== 'yes' && D.optionCanon(value) !== 'no') value = '';
+      /*
+       * A multi-answer tool/skill group ("Which of these have you used?"):
+       * tick the options that are already on the CV. Only an option whose text
+       * appears verbatim in the skills/certifications the user saved is ticked,
+       * so nothing is claimed that the CV does not say.
+       */
+      if (!value && row.boxes.length > 2) {
+        const pool = [profile.basics && profile.basics.skills, profile.basics && profile.basics.certifications]
+          .filter(Boolean).join(', ');
+        const normPool = ' ' + S.normalizeText(pool) + ' ';
+        if (normPool.trim()) {
+          const hits = row.boxes
+            .map((b) => String(b.text || '').trim())
+            .filter((t) => t && normPool.includes(' ' + S.normalizeText(t) + ' '));
+          if (hits.length) value = hits.join(', ');
+        }
+      }
       // Single Yes/No checkbox ("Do you have 3 years of experience? ☐Yes ☐No"):
       // reasoner answers from CV facts.
       if (!value && row.boxes.length <= 2) {
@@ -647,6 +859,7 @@
     } else {
       const value = row.profileValue || row.memoryValue;
       if (value && shouldFill(row.el, settings.autofill.overwrite) && D.fillElement(row.el, value)) {
+        filledByUs.add(row.el);
         filled = 1;
         if (settings.autofill.highlight) D.highlight(row.el);
       }
@@ -679,9 +892,19 @@
 
     jafLog('info', `fillLocal — scanning ${fields.length} fields, ${radioGroups.length} radio groups, overwrite=${overwrite}`);
 
+    /* Remember what the page already had *before* we add anything: a field with
+     * a value is never overwritten, so this is the only chance to learn it. */
+    try { await learnPrefilled(); } catch (_) {}
+
     for (const f of fields) {
       const lbl = f.label || f.labelKey || '(no label)';
+      /* The question text is not always in f.label (some widgets keep it in the
+       * placeholder or in the aria-label), so test every place it could live
+       * before deciding a field is safe to answer. */
+      const lblAll = [lbl, f.labelKey, f.el && f.el.placeholder, f.el && f.el.getAttribute && f.el.getAttribute('aria-label')]
+        .filter(Boolean).join(' ');
       if (f.sensitive) { jafLog('skip', `field "${lbl}" SKIP: sensitive`); continue; }
+      if (NEVER_GUESS_RE.test(lblAll)) { jafLog('skip', `field "${lbl}" SKIP: not in your CV — answer this one yourself`); continue; }
       if (f.kind === 'resume') {
         if (D.fillResumeUpload) {
           try {
@@ -700,6 +923,10 @@
         continue;
       }
       if (f.kind === 'consent') { jafLog('skip', `field "${lbl}" SKIP: consent checkbox`); continue; }
+      /* The page's own search box / filter / sort control: filling it would
+       * replace the query the user picked. Read-only by policy, like a results
+       * list — see isResultsListPage/blockedHere. */
+      if (f.kind === 'search') { jafLog('skip', `field "${lbl}" SKIP: site search/filter control`); continue; }
 
       let value = f.profileValue || f.memoryValue || '';
       if (!value && f.profileKey) {
@@ -720,7 +947,33 @@
         jafLog('skip', `field "${lbl}" SKIP: already filled (current="${cur}", overwrite=${overwrite})`);
         continue;
       }
-      if (D.fillElement(f.el, value)) {
+      /*
+       * Await the fill. A native input is synchronous, but a combobox has to
+       * open, wait for its options and then be read back — and a date field may
+       * reject the first format. Using the sync call here reported "no matching
+       * option" for menus that simply had not rendered yet, which is the exact
+       * "my dropdowns never fill" complaint.
+       */
+      const apply = (val) => (D.fillElementAsync
+        ? D.fillElementAsync(f.el, val)
+        : Promise.resolve(D.fillElement(f.el, val)));
+      let applied = await apply(value);
+      /*
+       * The CV stores "Dubai, UAE"; the list offers "United Arab Emirates". The
+       * first attempt uses the raw profile value, and if the control refused it
+       * we ask the option matcher for a value that genuinely matches one of
+       * THIS control's options and try that once. Nothing is guessed: the
+       * second value is chosen from the field's own list.
+       */
+      if (!applied) {
+        const alt = findProfileValueForOptions({ el: f.el, label: f.label });
+        if (alt && alt !== value) {
+          applied = await apply(alt);
+          if (applied) value = alt;
+        }
+      }
+      if (applied) {
+        filledByUs.add(f.el);
         jafLog('ok', `field "${lbl}" OK: filled with "${String(value).slice(0, 50)}"`);
         filled++;
         touched.push(f.el);
@@ -760,6 +1013,8 @@
         if (optValue) ok = D.fillRadioGroup(g, optValue);
       }
       if (ok) {
+        const chosen = (g.radios || []).find((r) => r.checked);
+        if (chosen) filledByUs.add(chosen);
         jafLog('ok', `radio "${g.label}" OK: selected "${value}"`);
         filled++;
         touched.push(...g.radios);
@@ -798,6 +1053,7 @@
       const wantsOff = /^(false|no|n|uncheck|unchecked|skip|decline)$/i.test(String(value).trim());
       if (already && !overwrite && !wantsOff) { jafLog('skip', `checkbox "${g.label}" SKIP: already checked`); continue; }
       if (D.fillCheckboxGroup(g, value)) {
+        for (const b of g.boxes || []) if (b.el && b.el.checked) filledByUs.add(b.el);
         jafLog('ok', `checkbox "${g.label}" OK: ${wantsOff ? 'unchecked' : 'checked'} (answer: "${String(value).slice(0, 40)}")`);
         filled++;
         touched.push(...g.boxes.map((b) => b.el));
@@ -809,7 +1065,7 @@
     // Fallback: check if there is an unattached resume file input on the page (Greenhouse etc.)
     if (D.fillResumeUpload) {
       try {
-        const resumeInput = document.querySelector('input[type="file"][id*="resume" i], input[type="file"][name*="resume" i], input[type="file"][data-qa*="resume" i], #resume_fieldset input[type="file"], [class*="resume" i] input[type="file"]');
+        const resumeInput = document.querySelector('input[type="file"][id*="resume" i], input[type="file"][name*="resume" i], input[type="file"][data-qa*="resume" i], #resume_fieldset input[type="file"], [class*="resume" i] input[type="file"]') || pickBareResumeInput();
         if (resumeInput && (!resumeInput.files || resumeInput.files.length === 0)) {
           D.fillResumeUpload(resumeInput, profile).then((ok) => {
             if (ok) jafLog('ok', 'Fallback: attached resume file to page input');
@@ -830,7 +1086,31 @@
    * feedback either way. The top frame also fans out to every iframe and
    * aggregates the counts.
    */
+  /*
+   * Some ATSes ship a bare `<input type="file">` inside a dropzone with no
+   * resume-ish id, name or class — Workable's is `input_files_input_J5ji…`.
+   * The attribute selector above misses it, so a real application went out of
+   * the door with no CV attached while the run reported success. Any empty
+   * file input is the resume upload unless it is a picture/signature control.
+   */
+  function pickBareResumeInput() {
+    for (const el of document.querySelectorAll('input[type="file"]')) {
+      if (el.files && el.files.length) continue;
+      const holder = el.closest('[class*="avatar" i], [class*="photo" i], [class*="logo" i], [class*="signature" i]');
+      const signature = [el.id, el.name, el.getAttribute('accept') || '', holder ? holder.className : ''].join(' ').toLowerCase();
+      if (/avatar|photo|logo|signature|profile.?pic/.test(signature)) continue;
+      return el;
+    }
+    return null;
+  }
+
   async function fillAll(silent) {
+    const blocked = blockedHere();
+    if (blocked) {
+      jafLog('skip', `fillAll: SKIP — ${blocked.reason}`);
+      if (!silent) W.toast(blocked.reason);
+      return 0;
+    }
     jafLog('info', `fillAll: START on ${location.hostname}${location.pathname}`);
     // Always reload profile/settings before filling so the popup fill button
     // works even when the content script loaded before the user saved their CV,
@@ -934,25 +1214,54 @@
    * Automatic learning:
    * - focusout catches text the user typed and left (most common).
    * - change catches selects/radios and fields that never blur.
-   * - pagehide flushes the pending capture when the user submits/closes,
-   *   so the last answer they typed is never lost.
+   * - pagehide flushes every pending capture when the user submits/closes,
+   *   so the answers they typed last are never lost.
    * The manual Learn buttons (widget + popup) always work, independent of
    * the "Learn my answers" checkbox.
    */
-  let pendingCaptureEl = null;
-  let captureTimer = null;
+  /*
+   * One pending capture per field, not one for the page.
+   *
+   * There used to be a single `pendingCaptureEl` slot and a single timer, so
+   * tabbing from First name to Email to Phone within a second kept replacing
+   * the pending field: only the last one was ever saved. On a LinkedIn Easy
+   * Apply that is most of the form lost. Each field now has its own timer, and
+   * the pagehide flush writes every field still waiting.
+   */
+  const pendingCaptures = new Map(); // element → timer id
 
   function scheduleCapture(el) {
     if (!el || el.nodeType !== 1) return;
     const tag = el.tagName;
-    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+    /*
+     * Not just <input>: a rich-text cover-letter box (contenteditable) and a
+     * custom combobox (role="combobox" on a div/button) are ordinary modern
+     * application fields, and what the user types in them is exactly the
+     * answer worth remembering next time.
+     */
+    const editable = el.isContentEditable === true || el.getAttribute('contenteditable') != null;
+    const role = String(el.getAttribute('role') || '').toLowerCase();
+    const widget = role === 'combobox' || role === 'textbox';
+    if (!editable && !widget && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
     const type = String(el.type || '').toLowerCase();
     if (type === 'password' || type === 'checkbox' || type === 'radio') return;
     if ((el.getAttribute('autocomplete') || '').includes('password')) return;
     if (window.__jafFilling) return; // our own programmatic fill
-    pendingCaptureEl = el;
-    clearTimeout(captureTimer);
-    captureTimer = setTimeout(() => capture(el), 1000);
+    const prev = pendingCaptures.get(el);
+    if (prev) clearTimeout(prev);
+    pendingCaptures.set(el, setTimeout(() => {
+      pendingCaptures.delete(el);
+      capture(el);
+    }, 1000));
+  }
+
+  /* Write every field that is still waiting (page unload). */
+  function flushPendingCaptures() {
+    const els = Array.from(pendingCaptures.keys());
+    for (const [el, timer] of pendingCaptures) clearTimeout(timer);
+    pendingCaptures.clear();
+    for (const el of els) capture(el);
+    return els.length;
   }
 
   function attachLearning() {
@@ -978,27 +1287,45 @@
       true
     );
     window.addEventListener('pagehide', () => {
-      if (captureTimer && pendingCaptureEl) {
-        clearTimeout(captureTimer);
-        doCapture(pendingCaptureEl); // fire immediately — timers won't run during unload
-      }
+      /* fire immediately — timers will not run during unload */
+      flushPendingCaptures();
     });
   }
 
   function capture(el) {
-    clearTimeout(captureTimer);
-    captureTimer = setTimeout(() => doCapture(el), 1000);
+    return doCapture(el);
+  }
+
+  /* What an element actually holds, for the types that have no `.value`. */
+  function capturedValue(el) {
+    if (!el) return '';
+    if (el.isContentEditable === true || el.getAttribute('contenteditable') != null) {
+      return String(el.textContent || '').trim();
+    }
+    if (el.value != null && String(el.value).trim()) return String(el.value).trim();
+    return String(el.textContent || '').trim();
   }
 
   async function doCapture(el) {
     const label = D.getLabelFor(el);
-    const value = (el.value || '').trim();
+    const value = capturedValue(el);
     if (!label || !value) return;
     if (S.isSensitiveLabel(label)) return;
     if (S.isSensitiveLabel(value)) return;
+    /*
+     * Only an identical (label, value) saved moments ago is skipped — the same
+     * field fires both `change` and `focusout`. The old guard dropped every
+     * capture within 300 ms of the previous one, whichever field it came from,
+     * so filling a form quickly saved one answer out of several.
+     */
+    const key = `${S.normalizeText(label)}|${String(value).toLowerCase()}`;
     const now = Date.now();
-    if (now - lastLearned < 300) return;
-    lastLearned = now;
+    if (now - (recentSaves.get(key) || 0) < RECENT_SAVE_MS) return;
+    recentSaves.set(key, now);
+    if (recentSaves.size > 200) {
+      const oldest = Array.from(recentSaves.keys()).slice(0, 100);
+      for (const k of oldest) recentSaves.delete(k);
+    }
     await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value, source: 'captured' });
     memory = await St.getMemory();
   }
@@ -1050,7 +1377,79 @@
   }
 
   /* Learn everything, including answers typed inside iframes. */
+  /*
+   * Learn the answers a page already carries.
+   *
+   * An application usually arrives pre-filled: the site copies the phone/email
+   * from the user's profile, and screening answers typed on an earlier visit are
+   * still sitting there. Those are the user's own words, so they are exactly
+   * what should be remembered — and since a field that already has a value is
+   * never overwritten (`shouldFill`), this is the only way those answers ever
+   * reach the memory.
+   *
+   * Deliberately narrow: never a secret, never consent, never the resume upload,
+   * never a search/filter box (that is what filled memory with "search by
+   * keyword" noise) and never a paragraph — a cover letter is not an answer.
+   */
+  const PREFILL_SKIP_RE = /^(search|query|find|filter|typeahead)\b|search by|keyword|^q$|search a |search jobs|search job title/i;
+
+  async function learnPrefilled() {
+    if (!settings || !settings.autofill || settings.autofill.learn === false) return 0;
+    if (!isTopFrame && !fields.length) return 0;
+    const fresh = [];
+    const remember = (label, value) => {
+      const text = String(value || '').trim();
+      if (!label || !text || text.length > 300) return;
+      if (looksLikeJunkAnswer(text)) return; // a refusal or a repeated blob is not an answer
+      if (S.isSensitiveLabel(label) || S.isSensitiveLabel(text)) return;
+      if (PREFILL_SKIP_RE.test(label)) return;
+      fresh.push({ labelKey: S.normalizeText(label), label, value: text, source: 'prefilled' });
+    };
+
+    for (const f of fields) {
+      if (f.sensitive || f.kind === 'consent' || f.kind === 'resume' || f.kind === 'search') continue;
+      if (f.profileKey === 'resumeText' || f.profileKey === 'coverLetter') continue;
+      if (shouldFill(f.el, false)) continue; // empty — nothing to learn here
+      /* Never learn our own output: we wrote it, so it is not an answer the
+       * user gave. Without this, filling a field and learning it back fed
+       * itself — the Address box accumulated "…, Yes, Yes, Richard Najem" run
+       * after run and then that blob became the remembered answer. */
+      if (filledByUs.has(f.el)) continue;
+      remember(f.label || f.labelKey, capturedValue(f.el));
+    }
+    for (const g of radioGroups) {
+      if (g.sensitive) continue;
+      const chosen = (g.radios || []).find((r) => r.checked);
+      if (!chosen) continue;
+      const lab = chosen.closest('label');
+      remember(g.label, lab ? D.stripControlText(lab) : String(chosen.value || ''));
+    }
+    for (const g of checkboxGroups) {
+      if (g.sensitive || g.kind === 'checkbox-consent') continue;
+      const picked = (g.boxes || []).filter((b) => b.el && b.el.checked)
+        .map((b) => String(b.text || (b.el && b.el.value) || '').trim())
+        .filter(Boolean);
+      if (!picked.length) continue;
+      remember(g.label, picked.join(', '));
+    }
+
+    let n = 0;
+    for (const entry of fresh) {
+      await St.saveMemoryEntry(entry);
+      n++;
+    }
+    if (n) {
+      memory = await St.getMemory();
+      jafLog('ok', `Learned ${n} answer(s) the page already had: ` +
+        fresh.slice(0, 4).map((e) => e.label).join(' | '));
+      scan(); // the memory now covers these labels
+    }
+    return n;
+  }
+
   async function learnAll() {
+    const blocked = blockedHere();
+    if (blocked) { jafLog('skip', `learnAll: SKIP — ${blocked.reason}`); W.toast(blocked.reason); return 0; }
     const n = await learnLocalAll();
     if (!isTopFrame) return n;
     const childRes = await broadcastAction('learn-all', {}, 8000);
@@ -1155,6 +1554,11 @@
       W.toast('AI needs your input for this one — check the field');
       return 0;
     }
+    if (looksLikeJunkAnswer(content)) {
+      jafLog('skip', `AI answer rejected for "${String(label).slice(0, 40)}" — refusal or repeated text: "${content.slice(0, 60)}"`);
+      W.toast('AI answer looked like a refusal — left for you');
+      return 0;
+    }
 
     if (row.radios) {
       if (D.fillRadioGroup(row, content)) {
@@ -1191,6 +1595,7 @@
     }
 
     if (row.el && D.fillElement(row.el, content)) {
+      filledByUs.add(row.el);
       await St.saveMemoryEntry({
         labelKey: S.normalizeText(label),
         label,
@@ -1220,7 +1625,8 @@
     function collectUnfilledTargets() {
       const list = [];
       for (const f of fields) {
-        if (f.sensitive || f.kind === 'consent' || f.kind === 'resume') continue;
+        if (f.sensitive || f.kind === 'consent' || f.kind === 'resume' || f.kind === 'search') continue;
+        if (NEVER_GUESS_RE.test([f.label, f.labelKey, f.el && f.el.placeholder].filter(Boolean).join(' '))) continue;
         const isCoverLetter = f.profileKey === 'coverLetter' || /cover letter|motivation letter/i.test(f.label || '');
         const isUnfilled = shouldFill(f.el, false);
         if (isUnfilled && (
@@ -1253,10 +1659,22 @@
     /** Helper: try filling a single target with an AI-provided value string.
      *  Returns true when the field was successfully filled. */
     function applyAiValue(target, val) {
-      if (!val) return false;
-      if (target.radios) return D.fillRadioGroup(target, val);
-      if (target.boxes) return D.fillCheckboxGroup(target, val);
-      if (target.el) return D.fillElement(target.el, val);
+      const v = String(val == null ? '' : val).trim();
+      if (!v) return false;
+      if (looksLikeJunkAnswer(v)) {
+        jafLog('skip', `AI answer rejected for "${(target.label || target.labelKey || '?').slice(0, 40)}" — refusal or repeated text: "${v.slice(0, 60)}"`);
+        return false;
+      }
+      /* A one-line input wants one line. The model's answer to "Address" was a
+       * paragraph stitched from the CV header and the Yes/No answers; nothing
+       * like that belongs in a 60-character box. */
+      if (target.el && target.el.tagName === 'INPUT' && v.length > 60) {
+        jafLog('skip', `AI answer rejected for "${(target.label || target.labelKey || '?').slice(0, 40)}" — ${v.length} chars will not fit a one-line field`);
+        return false;
+      }
+      if (target.radios) return D.fillRadioGroup(target, v);
+      if (target.boxes) return D.fillCheckboxGroup(target, v);
+      if (target.el) return D.fillElement(target.el, v);
       return false;
     }
 
@@ -1436,7 +1854,8 @@
   function getUnfilledTargets(detailed) {
     const list = [];
     for (const f of fields) {
-      if (f.sensitive || f.kind === 'consent' || f.kind === 'resume') continue;
+      if (f.sensitive || f.kind === 'consent' || f.kind === 'resume' || f.kind === 'search') continue;
+      if (NEVER_GUESS_RE.test([f.label, f.labelKey, f.el && f.el.placeholder].filter(Boolean).join(' '))) continue;
       if (!shouldFill(f.el, false)) continue;
       if (!detailed) { list.push(f); continue; }
       list.push({
@@ -1468,6 +1887,11 @@
 
   async function askVisionAssist() {
     if (!settings) return { ok: false, error: 'not-ready' };
+    const blockedVision = blockedHere();
+    if (blockedVision) {
+      jafLog('skip', `vision-assist: SKIP — ${blockedVision.reason}`);
+      return { ok: false, error: 'blocked', reason: blockedVision.reason };
+    }
     if (!settings.llm.enabled || !settings.llm.endpoint || !settings.llm.model) {
       W.toast('AI is not configured — open Settings');
       return { ok: false, error: 'not-configured' };
@@ -1651,7 +2075,7 @@
       if (sim > bestScore) { best = t; bestScore = sim; }
     };
     for (const f of fields) {
-      if (f.sensitive || f.kind === 'consent' || f.kind === 'resume') continue;
+      if (f.sensitive || f.kind === 'consent' || f.kind === 'resume' || f.kind === 'search') continue;
       if (!shouldFill(f.el, settings.autofill.overwrite)) continue;
       consider(f);
     }
@@ -1669,6 +2093,11 @@
   }
 
   async function answerQuestions() {
+    const blockedAi = blockedHere();
+    if (blockedAi) {
+      jafLog('skip', `ai-answer: SKIP — ${blockedAi.reason}`);
+      return { filled: 0, skipped: 0, error: 'blocked', reason: blockedAi.reason };
+    }
     if (!isEnabled()) return { filled: 0, skipped: 0, error: 'disabled' };
     const local = await _answerQuestions();
     if (!isTopFrame) return local;
@@ -1971,6 +2400,14 @@
     // Every frame reloads its own data when settings change, but only the
     // top frame responds to (and coordinates) the rest.
     switch (msg && msg.type) {
+      /* Read-only field report for the console's page test. Answered from any
+       * frame; the top frame is the one the console asks. */
+      case 'probe-fields': {
+        (initReady || Promise.resolve()).then(() => {
+          try { sendResponse(probeFields()); } catch (e) { sendResponse({ ok: false, error: (e && e.message) || String(e) }); }
+        });
+        return true;
+      }
       case 'settings-updated': {
         reloadData().then(() => {
           // Site may have just been blocked (e.g. via the popup) — drop the
@@ -2072,8 +2509,10 @@
     fillAll: (silent) => (initReady || Promise.resolve()).then(() => fillAll(silent)),
     answerQuestions: () => (initReady || Promise.resolve()).then(() => answerQuestions()),
     learnAll: () => (initReady || Promise.resolve()).then(() => learnAll()),
+    learnPrefilled: () => (initReady || Promise.resolve()).then(() => learnPrefilled()),
     askVisionAssist: () => (initReady || Promise.resolve()).then(() => askVisionAssist()),
     reloadData: () => reloadData(),
+    probeFields: () => probeFields(),
     hasCandidates: () => hasCandidates(),
     isBlockedSite: () => isBlockedSite(),
   };

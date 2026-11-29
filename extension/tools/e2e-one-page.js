@@ -524,30 +524,45 @@ async function main() {
     check('the user\'s own search tab is open on page 2', ownTabId != null, ownTabId);
     await evalIn(popup.conn, `(() => { document.getElementById('btn-start-auto').click(); return true; })()`);
 
+    /*
+     * The contract (pinned by test/one-page-run.test.js): a deeper page of the
+     * user's own filtered search is re-opened on page 1 in a NEW background tab,
+     * carrying that page's own keywords and chips. The tab the user is looking
+     * at is never reloaded or navigated — it used to be, and that was the "it
+     * refreshes my page for no reason" report. This section asserted the old
+     * navigation, so it was checking behaviour the code deliberately dropped.
+     */
     let adoptedUrl = '';
+    let adoptedTabId = null;
+    let ownUrlAfter = '';
     let adoptedRunResult = null;
     const t2 = Date.now();
     while (Date.now() - t2 < 120000) {
       const tabs = await evalIn(swConn, `(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url || '' })))()`).catch(() => []);
-      /* The run navigates that tab to page 1 of ITS OWN search — nothing else. */
-      const mine = tabs.find((t) => t.id === ownTabId);
-      if (mine && /my\+own\+search/.test(mine.url) && !/[?&]start=/.test(mine.url)) { adoptedUrl = mine.url; break; }
+      const own = tabs.find((t) => t.id === ownTabId);
+      ownUrlAfter = own ? own.url : '';
+      const pageOne = tabs.find((t) => t.id !== ownTabId
+        && /\/jobs\/search/.test(t.url) && /my\+own\+search/.test(t.url) && !/[?&]start=/.test(t.url));
+      if (pageOne) { adoptedUrl = pageOne.url; adoptedTabId = pageOne.id; break; }
       await sleep(400);
     }
     const adoptedParams = adoptedUrl ? new URL(adoptedUrl).searchParams : null;
-    check('the run used the user\'s search tab instead of opening another', adoptedUrl !== ''
-      && (await evalIn(swConn, `(async () => (await chrome.tabs.query({})).filter((t) => /\\/jobs\\/search/.test(String(t.url || ''))).length)()`)) === 1, adoptedUrl);
+    check('the user\'s own tab was NOT navigated (still on page 2)', /[?&]start=25/.test(ownUrlAfter), ownUrlAfter);
+    check('a background tab was opened on page 1 of their own search', adoptedUrl !== '', adoptedUrl);
+    const searchPages = await evalIn(swConn, `(async () => (await chrome.tabs.query({})).filter((t) => /\\/jobs\\/search/.test(String(t.url || ''))).length)()`);
+    check('exactly two search pages: theirs and the page-1 copy', searchPages === 2, searchPages);
     check('it kept the user\'s own keywords', !!adoptedParams && adoptedParams.get('keywords') === 'my own search', adoptedUrl);
     check('it kept the industry ids the settings cannot express (f_I=4,96)', !!adoptedParams && adoptedParams.get('f_I') === '4,96', adoptedUrl);
     check('it kept their own date window (f_TPR=r604800)', !!adoptedParams && adoptedParams.get('f_TPR') === 'r604800', adoptedUrl);
-    check('and reset it to page 1', !!adoptedParams && !adoptedParams.has('start') && !adoptedParams.has('currentJobId'), adoptedUrl);
+    check('and reset that copy to page 1', !!adoptedParams && !adoptedParams.has('start') && !adoptedParams.has('currentJobId'), adoptedUrl);
     /* Everything on that list was already applied to in steps 3-5. */
     for (let i = 0; i < 40; i++) {
       const st = await evalIn(popup.conn, `(() => ({ status: (document.getElementById('tabs-status') || {}).textContent || '', busy: document.getElementById('btn-start-auto').disabled }))()`).catch(() => ({ busy: true }));
       if (!st.busy && /search page/.test(st.status || '')) { adoptedRunResult = st.status; break; }
       await sleep(500);
     }
-    check('the popup says it used the open search page', /using your open search page|put back on page 1/i.test(adoptedRunResult || ''), adoptedRunResult);
+    check('the popup says it used the user\'s open search',
+      /using your open search page|put back on page 1|search page opened at page 1/i.test(adoptedRunResult || ''), adoptedRunResult);
     const afterAdopt = await evalIn(swConn, `(async () => (await chrome.tabs.query({})).map((t) => t.url || ''))()`);
     check('nothing was re-applied to', !afterAdopt.some((u) => /\/jobs\/view\//.test(u)), afterAdopt.filter((u) => /jobs\/view/.test(u)));
     /* ---------------- 8. a second press reuses that page, skips the sent ones */
@@ -564,8 +579,13 @@ async function main() {
     await sleep(1500);
     const finalTabs = await evalIn(swConn, `(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url || '' })))()`);
     const finalSearch = finalTabs.filter((t) => /\/jobs\/search/.test(t.url));
-    check('still exactly one search page after the second run', finalSearch.length === 1, finalSearch.map((t) => t.url));
-    check('the second run reused the same tab id', finalSearch.length === 1 && finalSearch[0].id === ownTabId, { before: ownTabId, after: finalSearch[0] && finalSearch[0].id });
+    const pageOneTabs = finalSearch.filter((t) => !/[?&]start=/.test(t.url));
+    check('the second run opened no third search page', finalSearch.length === 2, finalSearch.map((t) => t.url));
+    check('it worked the page-1 copy again, never the user\'s page 2',
+      pageOneTabs.length === 1 && pageOneTabs[0].id === adoptedTabId,
+      { adopted: adoptedTabId, pageOne: pageOneTabs.map((t) => t.id) });
+    check('the user\'s own tab is still untouched on page 2',
+      finalTabs.some((t) => t.id === ownTabId && /[?&]start=25/.test(t.url)), finalTabs.filter((t) => t.id === ownTabId));
     check('it reports the run finished with nothing re-sent', /Ran on 0 tab\(s\)|Nothing ran/.test(secondStatus), secondStatus);
     const secondRuns = await evalIn(swConn, `(async () => (await chrome.storage.local.get(['tabRuns'])).tabRuns || [])()`);
     check('it did not re-apply to postings already in the tracker',

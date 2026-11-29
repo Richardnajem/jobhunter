@@ -18,6 +18,7 @@ const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: '◎' },
   { id: 'profile', label: 'My CV', icon: '☰' },
   { id: 'questions', label: 'Q&A Memory', icon: '❓', count: 'memory' },
+  { id: 'tabs', label: 'Browser tabs', icon: '▤' },
   { id: 'jobs', label: 'Jobs', icon: '⌗', count: 'jobs' },
   { id: 'applications', label: 'Applications', icon: '⇄', count: 'applications' },
   { id: 'lessons', label: 'Lessons learned', icon: '✦', count: 'lessons' },
@@ -31,6 +32,7 @@ const TITLES = {
   dashboard: ['Dashboard', 'Everything JobHunter has collected, in one local place'],
   profile: ['My CV', 'The profile the extension fills every application from'],
   questions: ['Q&A Memory', 'Questions the extension answered and remembered'],
+  tabs: ['Browser tabs', 'What the extension can see in Opera GX right now — and what it would fill'],
   jobs: ['Jobs', 'Postings captured from the tabs you had open'],
   applications: ['Applications', 'Every application the autopilot started or finished'],
   lessons: ['Lessons learned', 'Per-site fixes discovered from failed runs'],
@@ -301,6 +303,8 @@ function renderChips() {
 async function refreshMeta() {
   const r = await api.bundle();
   state.counts = r.counts || {};
+  state.steps = r.steps || [];
+  state.stepsAt = r.stepsAt || 0;
   state.bridge = r.bridge || {};
   state.presets = r.presets || state.presets;
   state.boardIds = r.boardIds || [];
@@ -324,6 +328,14 @@ function viewDashboard() {
   cards.appendChild(statCard('Open errors', c.errors || 0, 'grouped by site', (c.errors || 0) ? 'alert' : 'good'));
   cards.appendChild(statCard('Runs', c.runs || 0, 'autopilot history'));
   v.appendChild(cards);
+
+  /* Live run steps: the browser's own log, streamed through the bridge. This is
+   * the answer to "what is it doing right now?" — before this the console only
+   * showed totals after the fact. */
+  const livePanel = panel('Live run — steps as they happen', 'Straight from the browser; nothing here is invented', { tight: true });
+  livePanel.body.id = 'live-steps';
+  renderLiveSteps(livePanel.body);
+  v.appendChild(livePanel);
 
   /* What the extension actually collected, and where it lives. */
   const collected = panel(
@@ -434,6 +446,63 @@ function viewDashboard() {
   }
   recent.appendChild(runsPanel);
   v.appendChild(recent);
+}
+
+/* ------------------------------- live steps ------------------------------- */
+
+const LIVE_WINDOW_MS = 90000;
+
+function stepClock(at) {
+  const d = new Date(at || 0);
+  return isNaN(d.getTime()) ? '--:--:--' : d.toTimeString().slice(0, 8);
+}
+
+function renderLiveSteps(box) {
+  if (!box) return;
+  const steps = state.steps || [];
+  const lastAt = state.stepsAt || (steps.length ? (steps[steps.length - 1].at || 0) : 0);
+  const age = lastAt ? Date.now() - lastAt : 0;
+  const live = !!lastAt && age < LIVE_WINDOW_MS;
+
+  box.textContent = '';
+  const head = el('div', 'live-head');
+  head.appendChild(el('span', 'live-dot' + (live ? ' on' : '')));
+  head.appendChild(el('b', null, live ? 'Running now' : (steps.length ? 'Idle — last run finished' : 'Nothing yet')));
+  if (lastAt) {
+    head.appendChild(el('span', 'when', live
+      ? `last step ${Math.max(1, Math.round(age / 1000))}s ago`
+      : `last step ${fmtTime(lastAt)}`));
+  }
+  box.appendChild(head);
+
+  if (!steps.length) {
+    box.appendChild(el('p', 'hint', 'Start a run in the browser (⚡ Run on this tab, or Start auto-applying). Every step it takes shows up here within a couple of seconds.'));
+    return;
+  }
+
+  const list = el('div', 'live-steps');
+  for (const s of steps.slice(-16).reverse()) {
+    const level = s.level || 'info';
+    const row = el('div', 'step lvl-' + level);
+    row.appendChild(el('span', 'step-time', stepClock(s.at)));
+    const phase = [s.host, s.phase, s.stepIndex ? `#${s.stepIndex}` : ''].filter(Boolean).join(' · ');
+    if (phase) row.appendChild(el('span', 'step-phase', phase));
+    row.appendChild(el('span', 'step-msg', s.message || ''));
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+}
+
+/* Two-second refresh keeps the list and the "Xs ago" honest without a full
+ * re-render (which would fight the filter box on this view). */
+async function liveTick() {
+  if (state.view !== 'dashboard') return;
+  try {
+    const r = await api.bundle();
+    state.steps = r.steps || [];
+    state.stepsAt = r.stepsAt || 0;
+    renderLiveSteps($('live-steps'));
+  } catch (_) { /* console briefly busy — next tick will catch up */ }
 }
 
 /* ------------------------------------ CV ---------------------------------- */
@@ -753,6 +822,172 @@ async function viewJobs() {
     p.body.appendChild(table);
   }
   v.appendChild(p);
+}
+
+/* ------------------------------- browser tabs ------------------------------ */
+
+/*
+ * What the browser actually has open, asked through the bridge's read-only
+ * query channel. Two questions, both answered by the extension without touching
+ * a page: which tabs exist (and which the run gate would accept), and what
+ * fields one tab has.
+ */
+function probeVerdict(row) {
+  if (row.sensitive) return ['never filled', 'bad'];
+  if (row.disabled) return ['disabled on the page', 'bad'];
+  if (row.readOnly && !row.picker && !row.date) return ['read-only', 'bad'];
+  if (!row.engineValue) return ['no value in your CV', 'warn'];
+  if (row.optionCount && !row.options.length) return ['no options loaded yet', 'warn'];
+  if (row.lazy) return ['options load on open', 'warn'];
+  return ['would fill: ' + row.engineValue, 'ok'];
+}
+
+function renderProbe(box, result) {
+  box.textContent = '';
+  if (!result) return;
+  if (result.ok === false) {
+    box.appendChild(emptyState('⚠', result.error || 'the page did not answer'));
+    return;
+  }
+  const rows = Array.isArray(result.rows) ? result.rows : [];
+  if (!rows.length) {
+    box.appendChild(emptyState('∅', 'This page has no fields the engine recognises — it is not an application form.'));
+    return;
+  }
+  const head = el('div', 'row');
+  head.appendChild(el('strong', null, `${rows.length} field${rows.length === 1 ? '' : 's'} on this page`));
+  head.appendChild(el('div', 'grow'));
+  if (result.profileLoaded === false) head.appendChild(tag('no CV loaded', 'warn'));
+  box.appendChild(head);
+
+  const table = el('table');
+  const thead = el('thead');
+  const hr = el('tr');
+  for (const h of ['Field', 'Control', 'On the page now', 'Options', 'Verdict']) hr.appendChild(el('th', null, h));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tb = el('tbody');
+  for (const r of rows) {
+    const tr = el('tr');
+    tr.appendChild(el('td', 'wrap', r.label || '(no label)'));
+    const control = el('td');
+    control.appendChild(tag(r.date ? 'date' : r.picker ? 'picker' : (r.kind || r.type || 'input'), 'info'));
+    if (r.tag && r.tag !== 'INPUT') control.appendChild(tag(r.tag.toLowerCase(), 'info'));
+    tr.appendChild(control);
+    tr.appendChild(el('td', 'wrap', r.value ? String(r.value).slice(0, 60) : '—'));
+    tr.appendChild(el('td', 'wrap', r.optionCount
+      ? `${r.optionCount}: ${r.options.slice(0, 5).join(' · ')}${r.optionCount > 5 ? ' …' : ''}`
+      : '—'));
+    const verdict = probeVerdict(r);
+    const vcell = el('td', 'wrap');
+    vcell.appendChild(tag(verdict[0], verdict[1]));
+    tr.appendChild(vcell);
+    tb.appendChild(tr);
+  }
+  table.appendChild(tb);
+  box.appendChild(table);
+}
+
+async function viewTabs() {
+  const v = $('view');
+  const p = panel(
+    'Open in the browser',
+    'Read through the extension — nothing on these pages is changed by looking',
+    {
+      headButtons: [
+        btn('↻ Read open tabs', 'primary', async () => {
+          await loadTabs(p);
+        }),
+      ],
+    }
+  );
+  const listBody = el('div');
+  const probeBody = el('div');
+  probeBody.style.marginTop = '14px';
+  p.body.appendChild(listBody);
+  p.body.appendChild(probeBody);
+  p.listBody = listBody;
+  p.probeBody = probeBody;
+  v.appendChild(p);
+
+  if (state.bridge && state.bridge.running === false) {
+    listBody.appendChild(emptyState('⚠', 'The desktop bridge is not running, so the console cannot ask the browser anything: ' + (state.bridge.error || 'start the app from start.bat and keep it open.')));
+    return;
+  }
+  await loadTabs(p);
+}
+
+async function loadTabs(p) {
+  const body = p.listBody;
+  const probeBody = p.probeBody;
+  probeBody.textContent = '';
+  body.textContent = '';
+  body.appendChild(el('p', 'hint', 'Asking the extension…'));
+
+  const res = await api.query('tabs.list', {});
+  body.textContent = '';
+  if (!res || res.ok === false) {
+    body.appendChild(emptyState('⚠', (res && res.error) || 'the browser did not answer'));
+    return;
+  }
+  const tabs = Array.isArray(res.tabs) ? res.tabs : (res.result && res.result.tabs) || [];
+  if (!tabs.length) {
+    body.appendChild(emptyState('▤', 'The browser has no readable tabs open (or the extension is not loaded there).'));
+    return;
+  }
+
+  const jobTabs = tabs.filter((t) => t.jobPage).length;
+  const head = el('div', 'row');
+  head.appendChild(el('strong', null, `${tabs.length} tab${tabs.length === 1 ? '' : 's'}`));
+  head.appendChild(tag(`${jobTabs} the run would accept`, jobTabs ? 'ok' : 'warn'));
+  head.appendChild(el('div', 'grow'));
+  head.appendChild(el('span', 'hint', 'Press “Test fields” to see every field the engine finds on that page'));
+  body.appendChild(head);
+
+  const table = el('table');
+  const thead = el('thead');
+  const hr = el('tr');
+  for (const h of ['Page', 'Address', 'Run would…', '']) hr.appendChild(el('th', null, h));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tb = el('tbody');
+  for (const t of tabs) {
+    const tr = el('tr');
+    const page = el('td', 'wrap');
+    page.appendChild(link(t.url, t.title || t.host || t.url));
+    page.appendChild(el('div', 'hint', t.host || ''));
+    tr.appendChild(page);
+
+    const addr = el('td', 'wrap');
+    addr.appendChild(tag(t.kind || (t.scriptable ? 'page' : 'not readable'), t.jobPage ? 'ok' : 'info'));
+    tr.appendChild(addr);
+
+    const runCell = el('td', 'wrap');
+    if (t.jobPage) runCell.appendChild(tag('run here', 'ok'));
+    else runCell.appendChild(tag(t.reason ? 'refuse' : 'no run', 'warn'));
+    if (!t.jobPage && t.reason) runCell.appendChild(el('div', 'hint', t.reason));
+    tr.appendChild(runCell);
+
+    const act = el('td');
+    act.appendChild(btn('Test fields', 'mini', async () => {
+      probeBody.textContent = '';
+      probeBody.appendChild(el('p', 'hint', 'Reading the fields on “' + (t.title || t.host) + '”…'));
+      const probe = await api.query('fields.probe', { tabId: t.tabId });
+      probeBody.textContent = '';
+      const box = el('section', 'panel');
+      const h = el('div', 'panel-head');
+      h.appendChild(el('h3', null, 'Fields: ' + (t.title || t.host)));
+      box.appendChild(h);
+      const inner = el('div', 'panel-body');
+      box.appendChild(inner);
+      probeBody.appendChild(box);
+      renderProbe(inner, probe && probe.ok === false ? probe : (probe.result || probe));
+    }));
+    tr.appendChild(act);
+    tb.appendChild(tr);
+  }
+  table.appendChild(tb);
+  body.appendChild(table);
 }
 
 /* ------------------------------- applications ------------------------------ */
@@ -1293,6 +1528,7 @@ async function render() {
     if (state.view === 'dashboard') viewDashboard();
     else if (state.view === 'profile') viewProfile();
     else if (state.view === 'questions') await viewQuestions();
+    else if (state.view === 'tabs') await viewTabs();
     else if (state.view === 'jobs') await viewJobs();
     else if (state.view === 'applications') await viewApplications();
     else if (state.view === 'lessons') await viewLessons();
@@ -1528,6 +1764,7 @@ $('btn-auto-apply').addEventListener('click', async () => {
 api.onCommand(renderCommand);
 /* A push is the normal path; this poll only covers a missed event. */
 setInterval(refreshCommand, 5000);
+setInterval(liveTick, 2000);
 refreshCommand();
 
 reloadAll().catch((e) => {

@@ -16,6 +16,24 @@
   </style>
 </head>
 <body>
+  <!--
+    The filter/sort rail a real search page has. The extension must never touch
+    it: an on-load fill used to tick "Easy Apply" and change the date window,
+    silently replacing the search the user picked. Every change is counted in
+    window.__filterClicks so the E2E can prove nothing here was touched.
+  -->
+  <aside class="filters" role="search">
+    <label><input type="checkbox" id="f_easy_apply"> Easy Apply</label>
+    <label><input type="checkbox" id="f_past_week"> Past week</label>
+    <label><input type="checkbox" id="f_full_time"> Full-time</label>
+    <select id="sort-by">
+      <option value="R">Most relevant</option>
+      <option value="DD">Most recent</option>
+    </select>
+    <input type="text" id="f_keywords" placeholder="Search by keyword">
+    <button type="button" id="all-filters">All filters</button>
+  </aside>
+
   <!-- Mirrors the LinkedIn results list markup the extension reads:
        card -> title/link (job id), company, location, Easy Apply / Applied badges. -->
   <ul class="scaffold-layout__list">
@@ -85,6 +103,16 @@
 
   <script>
     window.__resultsReady = true;
+    /* Every interaction with the filter/sort rail is counted — a run that
+     * changed the search leaves a number behind instead of a mystery. */
+    window.__filterClicks = 0;
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.filters input, .filters select, .filters button'),
+      function (el) {
+        el.addEventListener('click', function () { window.__filterClicks++; });
+        el.addEventListener('change', function () { window.__filterClicks++; });
+      }
+    );
   </script>
 </body>
 </html>

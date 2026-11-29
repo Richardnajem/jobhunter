@@ -51,11 +51,12 @@ HTTP (`lib/api.js`), `pdf-parse` (Node-side, in the desktop/builder tooling).
 
 | I want to change… | Edit |
 |---|---|
-| Which fields are found / how labels are read | `content/detector.js` |
+| Which fields are found / how labels are read | `content/detector.js` (a section heading like "Experience"/"Profile" is never used as a field's label — `isSectionHeading`) |
+| A save that failed (where the user is told) | `lib/storage.js` (`reportWriteFailure`) → `background.js` (`storage-health`) → Settings → Data ("Storage health") + the popup's `#storage-warning` line |
 | How fields are filled, iframe bridge, safety guards | `content/content.js` |
 | Saved state / data shape on disk | `lib/storage.js`, `lib/schema.js` |
 | AI prompts / local-AI calls | `lib/prompt.js`, `lib/api.js` |
-| Popup UI (CV, Q&A Memory, Tracker, Resume) | `popup/popup.js`, `popup/popup.html` |
+| Popup UI (CV, Q&A Memory, Tracker, Resume, storage warning) | `popup/popup.js`, `popup/popup.html` |
 | Options / settings screen | `options/options.js`, `options/options.html` |
 | Logging | `lib/jaflog.js` |
 | Extension background behaviour | `background.js` |
@@ -75,6 +76,7 @@ in the popup. When changing the fill engine, log through it rather than bare
 
 ```bash
 npm test        # node --test test/*.test.js   (detector, fill-button, prompt, schema, storage, tracker-resume)
+npm run e2e:health # failed save → worker → Settings → Data + popup warning (real browser)
 npm run check   # scripts/check.js — validates the build
 npm run build   # -> dist/extension (Load unpacked)   [add --zip to also package]
 npm run e2e     # scripts/e2e.js (browser end-to-end; --gx for a variant)
@@ -106,9 +108,23 @@ the detector, storage and prompt logic that are easy to break silently.
   `cardContainers`, `listItems`) and that reaches the popup via `collect-jobs`
   → `search.preview` — "0 postings" must always come with those counts.
 - **Only scriptable tabs enter a run.** `JobBoards.isScriptableUrl` (unit-tested)
-  rejects PDFs, add-on stores and non-http pages; `ensureContentInTab` reloads a
-  discarded tab once before injecting, and injection failures carry
-  `injectionAdvice()` so "cannot access contents" names its fix.
+  rejects PDFs, add-on stores and non-http pages. `ensureContentInTab` **never
+  reloads a page**: a tab the browser discarded is a skip with that reason (it
+  used to `tabs.reload()` — so merely reading tabs refreshed the user's
+  LinkedIn/Indeed pages). Injection failures carry `injectionAdvice()` so
+  "cannot access contents" names its fix. `one-page-run.test.js` asserts the
+  reload list stays empty.
+- **The extension never navigates a page the user is on.** A results page that
+  is already page 1 is adopted untouched; a deeper page of the same search is
+  opened on page 1 in a NEW background tab (its filters/chips copied) instead of
+  `tabs.update()`-ing the user's tab back to the top. Only tabs the run itself
+  created are ever closed or navigated.
+- **A console command runs once.** `bridgePollCommands` persists the handled
+  command id (`bridgeLastCommand` in storage) before running it and ignores a
+  command older than 15 minutes; the console keeps returning a pending command
+  until a result arrives, and MV3 restarts the worker constantly. Without the
+  persisted id the worker forgot, and the same auto-apply fired again on every
+  wake — opening tabs and resetting the search page on its own.
 - **A results page is never a saved job.** `isJobListing` returns false for a
   results list (LinkedIn's `/jobs/search` pattern also prefix-matched
   `/jobs/search-results/…`), `saveJob` refuses such a URL, and `pruneSavedJobs()`

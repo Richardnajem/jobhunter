@@ -87,6 +87,82 @@ test('pruneSavedJobs drops stored results pages and merges param duplicates', as
   assert.equal(list.some((j) => j.url === 'https://www.indeed.com/viewjob?jk=abc123'), true, 'Indeed identity kept');
 });
 
+test('registration keeps the score, the reason and the description', async () => {
+  await St().saveJob({
+    url: 'https://www.linkedin.com/jobs/view/4481531152/',
+    title: 'Operations Manager',
+    score: 78,
+    reason: 'title matches operations ("operations manager")',
+    family: 'operations',
+    description: 'Own SOPs, procurement and service delivery.',
+  });
+  const job = (await St().getJobs())[0];
+  assert.equal(job.score, 78);
+  assert.equal(job.family, 'operations');
+  assert.match(job.reason, /operations/);
+  assert.match(job.description, /SOPs/);
+  assert.equal(job.decision, '', 'a new row starts undecided');
+});
+
+test('a re-scan refreshes the score but never the decision or an applied row', async () => {
+  await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531153/', title: 'Account Manager', score: 40, status: 'not-matched' });
+  const id = (await St().getJobs())[0].id;
+  await St().setJobDecision(id, 'prefer');
+
+  await St().saveJob({
+    url: 'https://www.linkedin.com/jobs/view/4481531153/?trackingId=abc',
+    title: 'Account Manager',
+    score: 72,
+    status: 'matched',
+  });
+  let job = (await St().getJobs())[0];
+  assert.equal(job.decision, 'prefer', 'the user\'s pick survives a re-scan');
+  assert.equal(job.score, 72, 'the newer score is kept');
+
+  await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531153/', title: 'Account Manager', status: 'applied' });
+  await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531153/', title: 'Account Manager', score: 20, status: 'not-matched' });
+  job = (await St().getJobs())[0];
+  assert.equal(job.status, 'applied', 'a later reading never un-sends an application');
+});
+
+test('a decision can be cleared, and an unknown one clears instead of inventing a state', async () => {
+  await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531154/', title: 'Sales Manager' });
+  const id = (await St().getJobs())[0].id;
+  await St().setJobDecision(id, 'reject');
+  assert.equal((await St().getJobs())[0].decision, 'reject');
+  await St().setJobDecision(id, 'prefer');
+  assert.equal((await St().getJobs())[0].decision, 'prefer');
+  await St().setJobDecision(id, 'maybe');
+  assert.equal((await St().getJobs())[0].decision, '');
+  assert.equal(await St().setJobDecision('nope', 'prefer'), await St().getJobs(), 'an unknown row is a no-op');
+});
+
+/*
+ * Data safety: registering postings and marking picks writes only the `jobs`
+ * key. Everything the user already had — settings, CV, learned answers,
+ * lessons, applications — must be untouched, because these run on every scan.
+ */
+test('registration and decisions never touch the rest of the stored data', async () => {
+  const before = {
+    settings: { autofill: { enabled: true }, autopilot: { mode: 'fill-and-step' } },
+    profile: { basics: { fullName: 'Richard Najem' }, experiences: [], resumeText: 'CV' },
+    memory: [{ id: 'm1', labelKey: 'notice period', value: '1 month' }],
+    lessons: [{ id: 'l1', key: 'x', value: 'button.apply', confidence: 0.8 }],
+    tracker: [{ id: 't1', url: 'https://example.com/job', title: 'Ops', status: 'applied' }],
+  };
+  await globalThis.chrome.storage.local.set(JSON.parse(JSON.stringify(before)));
+
+  await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531155/', title: 'Operations Manager', score: 77, reason: 'title matches operations' });
+  const id = (await St().getJobs())[0].id;
+  await St().setJobDecision(id, 'prefer');
+
+  const after = await globalThis.chrome.storage.local.get(Object.keys(before));
+  for (const key of Object.keys(before)) {
+    assert.deepEqual(after[key], before[key], `"${key}" was modified by a jobs write`);
+  }
+  assert.equal((await St().getJobs()).length, 1);
+});
+
 test('pruneSavedJobs is a no-op on a clean list', async () => {
   await St().saveJob({ url: 'https://www.linkedin.com/jobs/view/4481531152/', title: 'A' });
   const before = await St().getJobs();

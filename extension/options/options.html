@@ -523,6 +523,19 @@
         <span id="sync-status" class="status"></span>
       </div>
 
+      <h2>Storage health</h2>
+      <p class="hint">
+        Every answer, job and setting lives in this browser's local store. A write that
+        fails (a full disk, a reloaded extension, a browser that refused the write) is a
+        lost answer, so failures are listed here instead of only in a console you would
+        never open.
+      </p>
+      <div class="form-row">
+        <button id="health-refresh" class="mini-btn">↺ Check now</button>
+        <span id="health-summary" class="status"></span>
+      </div>
+      <div id="health-list" class="error-list"></div>
+
       <h2>Danger zone</h2>
       <div class="form-row">
         <button id="data-wipe" class="danger-btn">Delete all data</button>

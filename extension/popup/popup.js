@@ -191,11 +191,9 @@ function tabHost() {
 function isSiteBlocked(settings) {
   const host = tabHost();
   if (!host) return false;
-  return (settings.blockedSites || []).some((b) => {
-    const blk = String(b).trim().toLowerCase();
-    if (!blk) return false;
-    return host === blk || host.endsWith('.' + blk) || host.includes(blk);
-  });
+    return globalThis.jafBlockedHostMatch
+      ? globalThis.jafBlockedHostMatch(host, settings.blockedSites)
+      : (settings.blockedSites || []).some((b) => String(b).trim().toLowerCase() === String(host).toLowerCase());
 }
 
 async function refresh() {
@@ -369,10 +367,166 @@ const AP_HINTS = {
 function switchView(name) {
   document.querySelectorAll('.view-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === 'view-' + name));
+  /* The progress view is the only one that reads storage on open, so it can
+   * show the runs made while the popup was closed. */
+  if (name === 'progress') {
+    refreshSteps().catch(() => {});
+    renderRunHistory().catch(() => {});
+    refreshConsoleSync().catch(() => {});
+  }
 }
 
 function setTabsStatus(text) {
   document.getElementById('tabs-status').textContent = text || '';
+}
+
+/* ------------------------------ progress view ----------------------------- */
+/*
+ * A live, human-readable timeline of what autopilot is doing in this browser:
+ * which site, which phase, which step, and whether it stopped for the user.
+ * It is fed by the same broadcasts the run prints, and backed by the stored tab
+ * runs so it can still explain the last run after the popup was closed.
+ */
+const stepLog = [];
+const MAX_STEPS = 40;
+
+function clockNow() {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function setProgressHead(title, sub, live) {
+  const t = document.getElementById('pg-title');
+  const s = document.getElementById('pg-sub');
+  const dot = document.getElementById('pg-dot');
+  if (t) t.textContent = title || 'Idle';
+  if (s) s.textContent = sub || '';
+  if (dot) dot.classList.toggle('live', !!live);
+}
+
+function renderSteps() {
+  const list = document.getElementById('pg-steps');
+  if (!list) return;
+  const count = document.getElementById('pg-step-count');
+  const pgCount = document.getElementById('pg-count');
+  if (count) count.textContent = String(stepLog.length);
+  if (pgCount) pgCount.textContent = stepLog.length ? String(stepLog.length) : '';
+  list.textContent = '';
+  if (!stepLog.length) {
+    const li = document.createElement('li');
+    li.className = 'step empty';
+    li.textContent = 'Nothing yet — the steps appear here while JobHunter is applying in this browser.';
+    list.appendChild(li);
+    return;
+  }
+  for (const s of stepLog) {
+    const li = document.createElement('li');
+    li.className = 'step ' + (s.kind || 'info');
+    const time = document.createElement('span');
+    time.className = 'step-time';
+    time.textContent = s.at;
+    const text = document.createElement('span');
+    text.className = 'step-text';
+    text.textContent = s.text;
+    li.append(time, text);
+    list.appendChild(li);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+/*
+ * The steps come from storage, not from this popup's memory.
+ *
+ * A run can outlive the popup: it is opened, closed, reopened minutes later, or
+ * started from the console. Reading the persisted breadcrumbs (background.js
+ * appends every `autopilot-progress`) is what makes the Progress tab show the
+ * *actual* steps instead of "nothing yet".
+ */
+let stepsRefreshTimer = null;
+async function refreshSteps() {
+  const stored = await StorageLib.getRunSteps().catch(() => []);
+  stepLog.length = 0;
+  for (const s of stored.slice(-MAX_STEPS)) {
+    const ts = Number(s.at) || 0;
+    stepLog.push({
+      at: ts ? new Date(ts).toLocaleTimeString() : '',
+      kind: s.level === 'error' ? 'error' : (s.level === 'skip' ? 'skip' : (s.level === 'ok' ? 'ok' : 'step')),
+      text: `${s.host ? s.host + ': ' : ''}${s.message || ''}`.trim(),
+    });
+  }
+  renderSteps();
+  /* With no run live, the last breadcrumb is still the honest answer to
+   * "where did it get to?". */
+  const dot = document.getElementById('pg-dot');
+  if (dot && !dot.classList.contains('live') && stored.length) {
+    const last = stored[stored.length - 1];
+    setProgressHead(last.host ? `Last step on ${last.host}` : 'Last step',
+      [last.phase, last.message].filter(Boolean).join(' · ').slice(0, 140), false);
+  }
+  return stored.length;
+}
+
+function scheduleStepsRefresh() {
+  if (stepsRefreshTimer) clearTimeout(stepsRefreshTimer);
+  stepsRefreshTimer = setTimeout(() => { stepsRefreshTimer = null; refreshSteps().catch(() => {}); }, 150);
+}
+
+async function renderRunHistory() {
+  const box = document.getElementById('pg-history');
+  if (!box) return;
+  const runs = await StorageLib.getTabRuns().catch(() => []);
+  box.textContent = '';
+  const rows = (runs || []).slice(-8).reverse();
+  if (!rows.length) {
+    const p = document.createElement('p');
+    p.className = 'sub';
+    p.textContent = 'No runs recorded yet.';
+    box.appendChild(p);
+    return;
+  }
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'step ' + (r.ok === false ? 'error' : 'ok');
+    const when = r.at || r.updatedAt ? new Date(r.at || r.updatedAt).toLocaleTimeString() : '';
+    const parts = [when, r.host || r.board || 'site', r.ok === false ? 'stopped' : 'done', r.phase || ''];
+    if (r.filled != null) parts.push(`${r.filled} filled`);
+    const line = parts.filter(Boolean).join(' · ') + (r.error ? ' — ' + r.error : '');
+    row.textContent = line.replace(/^\s*·\s*/, '');
+    box.appendChild(row);
+  }
+}
+
+/*
+ * Sync is a push, not a blind pull: the console is a hub, so the browser's own
+ * newest CV/answers win and are sent over. On a completely empty profile the
+ * direction flips (there is nothing to lose). "Sync now" does both, on demand.
+ */
+async function refreshConsoleSync() {
+  const el = document.getElementById('pg-sync');
+  if (!el) return;
+  const health = await extApi.runtime.sendMessage({ type: 'bridge.health' }).catch(() => null);
+  if (!health || !health.ok) {
+    el.textContent = 'Console not running on 127.0.0.1:8787 — the extension works on its own. Start it (npm run desktop) to share the CV and learned answers.';
+    return null;
+  }
+  el.textContent = 'Console connected — the CV and learned answers are shared both ways.';
+  return health;
+}
+
+async function syncNow() {
+  const el = document.getElementById('pg-sync');
+  if (!el) return;
+  const health = await refreshConsoleSync();
+  if (!health) return;
+  el.textContent = 'Syncing…';
+  const push = await extApi.runtime.sendMessage({ type: 'sync.push' }).catch(() => null);
+  const pull = await extApi.runtime.sendMessage({ type: 'sync.pull' }).catch(() => null);
+  const pushed = push && push.ok ? ((push.data && push.data.imported) || []).length : 0;
+  const pulled = pull && pull.ok ? (pull.imported || []).length : 0;
+  el.textContent = push && push.ok
+    ? `Synced — sent ${push.data && push.data.imported ? push.data.imported.length : ''} section(s), received ${pulled}.`
+    : `Could not sync: ${(push && push.error) || 'the console did not answer'}`;
+  renderRunHistory();
 }
 
 function renderTabs(records) {
@@ -490,7 +644,7 @@ function setAutoBusy(on) {
     start.disabled = !!on;
     start.textContent = on ? '⚡ Applying…' : '⚡ Start auto-applying';
   }
-  for (const id of ['btn-run-all', 'btn-scan-tabs', 'btn-preview-matches', 'btn-apply-matches']) {
+  for (const id of ['btn-run-all', 'btn-scan-tabs', 'btn-preview-matches', 'btn-apply-matches', 'btn-jobs-register', 'btn-jobs-apply', 'btn-adv-scan', 'btn-adv-run']) {
     const el = document.getElementById(id);
     if (el) el.disabled = !!on;
   }
@@ -568,6 +722,8 @@ function describeQueue(res) {
   if (openedBad) bits.push(`${openedBad} could not be opened`);
   const matches = (res.search && res.search.matched) || [];
   if (matches.length) bits.push(`${matches.length} CV match(es)`);
+  if ((res.search && res.search.registered) > 0) bits.push(`${res.search.registered} posting(s) registered`);
+  if ((res.descSkipped || []).length) bits.push(`${res.descSkipped.length} skipped after reading the description`);
   if (res.search && !res.search.hasCv && (res.search.tabs || []).length) bits.push('no CV saved to match against');
   setTabsStatus(bits.join(' · '));
 
@@ -671,6 +827,10 @@ function renderRunDetail(res) {
     .map((r) => makeRow(r.title || r.host || r.url || 'tab', r.reason || r.error || 'no reason recorded', 'failed')));
   addGroup('Skipped', (res.skipped || [])
     .map((s) => makeRow(s.title || s.host || s.url || `tab ${s.tabId}`, 'skipped: ' + (s.reason || 'unknown reason'), 'skipped')));
+  addGroup('Skipped after reading the description', (res.descSkipped || []).map((d) => makeRow(
+    d.title || d.url || 'posting',
+    `${d.score || 0}/100 · ${d.reason || 'the description does not match your CV'}`,
+    'skipped')));
   addGroup('Skipped by CV', ((((res.search || {}).skipped) || []).slice(0, 10)).map((s) => makeRow(
     s.title || s.url || 'posting',
     `${s.score || 0}/100 · ${s.reason || 'not a match'}`,
@@ -867,6 +1027,165 @@ async function applyMatches() {
   }
 }
 
+/* ---------------------- registered jobs & picks ---------------------- */
+/*
+ * Every posting the driver read is stored — matched or not — with its score and
+ * the reason. This list is where the user decides: "Apply this" marks a posting
+ * as a pick, "Not for me" rules it out, and "Apply to my picks" runs only the
+ * picks. The decisions live in chrome.storage.local next to the job row, so a
+ * re-scan or a restart never throws them away.
+ */
+let jobRows = [];
+
+function setJobsStatus(text) {
+  const el = document.getElementById('jobs-status');
+  if (!el) return;
+  el.textContent = text || '';
+}
+
+function jobRank(job) {
+  if (job.decision === 'prefer') return 0;
+  if (job.decision === 'reject') return 2;
+  return 1;
+}
+
+function renderJobs(note) {
+  const box = document.getElementById('jobs-results');
+  const count = document.getElementById('jobs-count');
+  if (!box) return;
+  const jobs = (jobRows || []).slice().sort((a, b) =>
+    jobRank(a) - jobRank(b) ||
+    (Number(b.score) || 0) - (Number(a.score) || 0) ||
+    (b.updatedAt || 0) - (a.updatedAt || 0));
+  const picks = jobs.filter((j) => j.decision === 'prefer');
+  const ruledOut = jobs.filter((j) => j.decision === 'reject');
+  if (count) count.textContent = String(jobs.length);
+
+  setJobsStatus(note || (jobs.length
+    ? `${jobs.length} posting(s) registered · ${picks.length} marked apply · ${ruledOut.length} ruled out`
+    : 'No postings registered yet — press “Register this page’s jobs” on a LinkedIn or Indeed results page.'));
+
+  box.textContent = '';
+  box.hidden = !jobs.length;
+  for (const job of jobs.slice(0, 80)) {
+    const score = Number.isFinite(Number(job.score)) ? `${Number(job.score)}/100` : '';
+    const state = job.decision === 'prefer' ? 'marked apply'
+      : job.decision === 'reject' ? 'ruled out'
+        : (job.status || 'found');
+    const detail = [job.company, score, state].filter(Boolean).join(' · ');
+    const row = matchRow(
+      job.title || job.url || 'posting',
+      job.reason ? `${detail} — ${job.reason}` : detail,
+      job.decision === 'reject' ? 'skipped' : job.decision === 'prefer' ? 'job' : '');
+
+    const actions = document.createElement('div');
+    actions.className = 'job-actions';
+    const button = (label, title, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    actions.appendChild(button(
+      job.decision === 'prefer' ? '★ Apply this' : '☆ Apply this',
+      job.decision === 'prefer' ? 'Click to clear this pick' : 'Apply to this posting when you press “Apply to my picks”',
+      () => decideJob(job.id, job.decision === 'prefer' ? '' : 'prefer')));
+    actions.appendChild(button(
+      job.decision === 'reject' ? '✕ Ruled out' : '✕ Not for me',
+      job.decision === 'reject' ? 'Click to clear this decision' : 'Never apply to this posting',
+      () => decideJob(job.id, job.decision === 'reject' ? '' : 'reject')));
+    if (job.url) {
+      actions.appendChild(button('↗', 'Open the posting in a new tab', () => {
+        extApi.tabs.create({ url: job.url }).catch(() => {});
+      }));
+    }
+    row.appendChild(actions);
+    box.appendChild(row);
+  }
+}
+
+async function loadJobs() {
+  try {
+    jobRows = await StorageLib.getJobs();
+  } catch (_) {
+    jobRows = [];
+  }
+  renderJobs('');
+}
+
+async function decideJob(id, decision) {
+  try {
+    const jobs = await StorageLib.setJobDecision(id, decision);
+    jobRows = Array.isArray(jobs) ? jobs : jobRows;
+    renderJobs(decision === 'prefer'
+      ? 'Marked — this posting is applied to when you press “Apply to my picks”.'
+      : decision === 'reject'
+        ? 'Ruled out — no run will apply to this posting.'
+        : 'Decision cleared — the score alone decides this one again.');
+  } catch (e) {
+    setJobsStatus('Could not save that choice: ' + (e && e.message ? e.message : e));
+  }
+}
+
+/*
+ * Read every posting on this results page and score it — the same read-only
+ * pass as "Preview CV matches", which now also stores what it read.
+ */
+async function registerPageJobs() {
+  if (tabId == null) return;
+  if (!(globalThis.JobBoards && JobBoards.isSearchResults(tabUrl))) {
+    setJobsStatus('Open a LinkedIn or Indeed jobs results page first — that is where the postings are.');
+    return;
+  }
+  setJobsStatus('Reading every posting on this page and scoring it against your CV…');
+  const res = await extApi.runtime.sendMessage({ type: 'search.preview', payload: { tabId } }).catch(() => null);
+  if (!res || !res.ok) {
+    setJobsStatus('Could not read this page: ' + ((res && res.error) || 'no response from the background'));
+    return;
+  }
+  await loadJobs();
+  setJobsStatus(`${res.cards || 0} posting(s) read · ${(res.matched || []).length} match your CV · ${res.registered || res.cards || 0} registered below (matched or not).`);
+}
+
+/* Apply to the postings marked “Apply this”, one at a time. */
+async function applyPicks() {
+  const picks = (jobRows || []).filter((j) => j.decision === 'prefer');
+  if (!picks.length) {
+    setJobsStatus('Mark at least one posting with “Apply this” first — the list below is where you choose.');
+    return;
+  }
+  const submit = !!document.getElementById('jobs-submit').checked;
+  const mode = submit ? 'full' : (document.getElementById('ap-mode').value || 'fill-and-step');
+  summaryShown = false;
+  apRunning = true;
+  setAutoBusy(true);
+  renderRunDetail(null);
+  setJobsStatus(`Working ${picks.length} picked posting(s) one at a time — ${submit ? 'Submit included' : 'stopping before Submit so you can review'}.`);
+  setTabsStatus('Starting the picked applications…');
+  try {
+    const res = await extApi.runtime.sendMessage({
+      type: 'autopilot.apply-jobs',
+      payload: { jobIds: picks.map((j) => j.id), mode, autoSubmit: submit, userInitiated: true },
+    });
+    apRunning = false;
+    setAutoBusy(false);
+    if (!res || !res.ok) {
+      setJobsStatus('Could not start: ' + ((res && res.error) || 'unknown error'));
+      return;
+    }
+    if (res.search) renderMatches(res.search);
+    if (res.tabs) renderTabs(res.tabs);
+    describeQueue(res);
+    await loadJobs();
+  } catch (e) {
+    apRunning = false;
+    setAutoBusy(false);
+    setJobsStatus('Could not start: ' + (e && e.message ? e.message : e));
+  }
+}
+
 async function initSearchBlock() {
   const block = document.getElementById('search-block');
   if (!block) return;
@@ -881,6 +1200,203 @@ async function initSearchBlock() {
   setSearchStatus(`${board.name} results page · CV matches apply with ${cfg.autoSubmit === false ? 'Submit left to you' : 'Submit'} · threshold ${cfg.minScore == null ? 50 : cfg.minScore}/100`);
 }
 
+/* ------------------------- advanced apply view ------------------------- */
+/*
+ * The manual queue: one row per open tab, tick the ones to drive, and run them
+ * with the local model answering questions and — when the DOM pass cannot
+ * classify a field — the vision model reading a screenshot.
+ *
+ * The one thing this adds over the Tabs view is that board recognition is not a
+ * veto: a tab you ticked is driven even when JobHunter has no adapter for the
+ * site (`advanced: true` in background.js). Everything else stands — the page
+ * still has to look like a listing or a form, sensitive fields are still
+ * refused, and Submit is only clicked in mode `full`.
+ */
+let advTabs = [];
+
+function setAdvStatus(text) {
+  const el = document.getElementById('adv-status');
+  if (el) el.textContent = text || '';
+}
+
+/* Why a tab can or cannot be driven — never a bare disabled checkbox. */
+function advSelectable(t) {
+  const kind = (t && t.kind) || '';
+  if (kind === 'system') return { ok: false, why: 'browser/system page — extensions cannot run there' };
+  if (kind === 'not-scriptable') return { ok: false, why: 'a PDF or add-on store page — nothing can be scripted there' };
+  if (kind === 'blocked') return { ok: false, why: t.reason || 'this site is on your block list' };
+  if (kind === 'not-allowed') return { ok: false, why: t.reason || 'this board is not on your allow list' };
+  if (kind === 'search-page') return { ok: false, why: 'a results list — use “Register this page’s jobs” instead' };
+  return { ok: true, why: kind === 'unrecognized' ? 'not a board we know — it is still tried' : '' };
+}
+
+function advSelectedIds() {
+  return Array.from(document.querySelectorAll('#adv-tabs input[type="checkbox"]'))
+    .filter((cb) => cb.checked && !cb.disabled)
+    .map((cb) => Number(cb.dataset.tabId))
+    .filter((id) => Number.isFinite(id));
+}
+
+function advRefreshCount() {
+  const n = advSelectedIds().length;
+  const pill = document.getElementById('adv-count');
+  if (pill) pill.textContent = n ? String(n) : '';
+  const run = document.getElementById('btn-adv-run');
+  if (run) run.textContent = n ? `🚀 Apply on ${n} selected tab${n === 1 ? '' : 's'}` : '🚀 Apply on selected tabs';
+}
+
+function renderAdvancedTabs() {
+  const box = document.getElementById('adv-tabs');
+  if (!box) return;
+  box.textContent = '';
+  box.hidden = !advTabs.length;
+  for (const t of advTabs) {
+    const state = advSelectable(t);
+    const row = document.createElement('label');
+    row.className = 'tab-item adv-row' + (state.ok ? (t.jobPage ? ' job' : '') : ' disabled');
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.dataset.tabId = String(t.tabId);
+    cb.disabled = !state.ok;
+    cb.checked = state.ok && !!t.jobPage;
+    cb.addEventListener('change', advRefreshCount);
+
+    const main = document.createElement('div');
+    main.className = 'tab-main';
+    const title = document.createElement('div');
+    title.className = 'tab-title';
+    title.textContent = t.title || t.url || `tab ${t.tabId}`;
+    const sub = document.createElement('div');
+    sub.className = 'tab-sub';
+    const fields = t.counts && Number.isFinite(Number(t.counts.total)) ? `${Number(t.counts.total)} field(s)` : 'not read';
+    sub.textContent = [t.host || '', fields, state.ok ? (state.why || 'job page') : state.why].filter(Boolean).join(' · ');
+    main.appendChild(title);
+    main.appendChild(sub);
+
+    row.appendChild(cb);
+    row.appendChild(main);
+    box.appendChild(row);
+  }
+  advRefreshCount();
+}
+
+async function scanAdvancedTabs() {
+  setAdvStatus('Reading every open tab…');
+  try {
+    const res = await extApi.runtime.sendMessage({ type: 'tabs.scan-all', payload: {} });
+    if (!res || !res.ok) {
+      setAdvStatus('Could not read your tabs: ' + ((res && res.error) || 'no response from the background'));
+      return;
+    }
+    advTabs = res.tabs || [];
+    renderAdvancedTabs();
+    const drivable = advTabs.filter((t) => advSelectable(t).ok).length;
+    setAdvStatus(`${advTabs.length} tab(s) read · ${drivable} can be driven · tick the ones you want and press Apply.`);
+  } catch (e) {
+    setAdvStatus('Could not read your tabs: ' + (e && e.message ? e.message : e));
+  }
+}
+
+function advSelect(predicate) {
+  for (const cb of document.querySelectorAll('#adv-tabs input[type="checkbox"]')) {
+    if (cb.disabled) continue;
+    const row = advTabs.find((t) => String(t.tabId) === cb.dataset.tabId);
+    cb.checked = !!row && predicate(row);
+  }
+  advRefreshCount();
+}
+
+async function advRun() {
+  const ids = advSelectedIds();
+  if (!ids.length) {
+    setAdvStatus('Tick at least one tab first — “Select all” includes pages whose board we do not recognise.');
+    return;
+  }
+  const mode = document.getElementById('adv-mode').value || 'fill-and-step';
+  const wantAi = !!document.getElementById('adv-ai').checked;
+  let wantVision = !!document.getElementById('adv-vision').checked;
+
+  const settings = await StorageLib.getSettings();
+  const llm = settings.llm || {};
+  let note = '';
+  if (wantVision && !String(llm.visionModel || '').trim()) {
+    wantVision = false;
+    note = ' — no vision model is set (Settings → Models), so only the text model answers';
+  }
+  if (wantAi && llm.enabled === false) note += ' — AI is switched off in Settings → AI';
+
+  /* These are the same settings the options page edits, so a choice made here
+   * is what the next run anywhere uses. The per-run override is passed too, so
+   * this run does exactly what the switch says even if the save fails. */
+  settings.autopilot = Object.assign({}, settings.autopilot, {
+    mode,
+    answerQuestions: wantAi,
+    visionFallback: wantVision,
+  });
+  await StorageLib.setSettings(settings).catch(() => {});
+
+  summaryShown = false;
+  apRunning = true;
+  setAutoBusy(true);
+  renderRunDetail(null);
+  setAdvStatus(`Driving ${ids.length} tab(s) one at a time — ${mode === 'full' ? 'Submit included' : 'stopping before Submit'}${note}`);
+  try {
+    const res = await extApi.runtime.sendMessage({
+      type: 'autopilot.run-all',
+      payload: {
+        tabIds: ids,
+        advanced: true,
+        mode,
+        userInitiated: true,
+        override: { answerQuestions: wantAi, visionFallback: wantVision },
+      },
+    });
+    apRunning = false;
+    setAutoBusy(false);
+    renderAdvancedResults(res);
+  } catch (e) {
+    apRunning = false;
+    setAutoBusy(false);
+    setAdvStatus('Could not start: ' + (e && e.message ? e.message : e));
+  }
+}
+
+function renderAdvancedResults(res) {
+  const box = document.getElementById('adv-results');
+  if (!box) return;
+  box.textContent = '';
+  if (!res) { box.hidden = true; return; }
+  box.hidden = false;
+  if (res.ok === false) {
+    setAdvStatus(res.error || 'the run could not start');
+    return;
+  }
+  summaryShown = true;
+  const bits = [`Ran on ${res.ran} tab(s)`];
+  if (res.failed) bits.push(`${res.failed} could not run`);
+  if (res.awaitingUser) bits.push(`${res.awaitingUser} ready for your Submit`);
+  if ((res.skipped || []).length) bits.push(`${res.skipped.length} skipped`);
+  setAdvStatus(bits.join(' · ') + ' — every step is in Settings → Errors.');
+
+  const add = (label, rows) => {
+    if (!rows.length) return;
+    const head = document.createElement('div');
+    head.className = 'run-group';
+    head.textContent = label;
+    box.appendChild(head);
+    for (const row of rows) box.appendChild(row);
+  };
+  add('Worked', (res.results || []).filter((r) => r.ok !== false).map((r) => matchRow(
+    r.title || r.host || r.url || 'tab',
+    `${r.filled || 0} filled · ${r.aiAnswered || 0} answered by AI${r.awaitingUser ? ' · stopped before Submit' : ''}${r.stopReason ? ' · ' + r.stopReason : ''}`,
+    'job')));
+  add('Could not run', (res.results || []).filter((r) => r.ok === false).map((r) => matchRow(
+    r.title || r.host || r.url || 'tab', r.reason || 'no reason recorded', 'failed')));
+  add('Skipped', (res.skipped || []).slice(0, 20).map((s) => matchRow(
+    s.title || s.host || s.url || `tab ${s.tabId}`, s.reason || 'unknown reason', 'skipped')));
+}
+
 function wireTabsView() {
   document.querySelectorAll('.view-btn').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.view));
@@ -890,6 +1406,22 @@ function wireTabsView() {
     document.getElementById('ap-hint').textContent = AP_HINTS[mode] || '';
     setTabsStatus('Mode saved.');
   });
+  const pgStop = document.getElementById('btn-pg-stop');
+  if (pgStop) pgStop.addEventListener('click', stopAll);
+  const pgRefresh = document.getElementById('btn-pg-refresh');
+  if (pgRefresh) pgRefresh.addEventListener('click', () => {
+    refreshSteps().catch(() => {});
+    renderRunHistory().catch(() => {});
+    refreshConsoleSync().catch(() => {});
+  });
+  const pgClear = document.getElementById('btn-pg-clear');
+  if (pgClear) pgClear.addEventListener('click', async () => {
+    await StorageLib.clearRunSteps().catch(() => {});
+    await refreshSteps().catch(() => {});
+    setProgressHead('Idle', 'No run right now. Start one from Apply.', false);
+  });
+  const pgSync = document.getElementById('btn-pg-sync');
+  if (pgSync) pgSync.addEventListener('click', syncNow);
   document.getElementById('btn-scan-tabs').addEventListener('click', scanTabs);
   document.getElementById('btn-run-all').addEventListener('click', runAll);
   document.getElementById('btn-stop-all').addEventListener('click', stopAll);
@@ -898,6 +1430,29 @@ function wireTabsView() {
   if (preview) preview.addEventListener('click', previewMatches);
   const apply = document.getElementById('btn-apply-matches');
   if (apply) apply.addEventListener('click', applyMatches);
+  const jobsRegister = document.getElementById('btn-jobs-register');
+  if (jobsRegister) jobsRegister.addEventListener('click', registerPageJobs);
+  const jobsApply = document.getElementById('btn-jobs-apply');
+  if (jobsApply) jobsApply.addEventListener('click', applyPicks);
+
+  /* Advanced apply: read the open tabs, tick the ones to drive, run them. */
+  const advScan = document.getElementById('btn-adv-scan');
+  if (advScan) advScan.addEventListener('click', scanAdvancedTabs);
+  const advRunBtn = document.getElementById('btn-adv-run');
+  if (advRunBtn) advRunBtn.addEventListener('click', advRun);
+  const advStop = document.getElementById('btn-adv-stop');
+  if (advStop) advStop.addEventListener('click', stopAll);
+  const advJobPages = document.getElementById('btn-adv-jobpages');
+  if (advJobPages) advJobPages.addEventListener('click', () => advSelect((t) => !!t.jobPage));
+  const advAll = document.getElementById('btn-adv-all');
+  if (advAll) advAll.addEventListener('click', () => advSelect(() => true));
+  const advNone = document.getElementById('btn-adv-none');
+  if (advNone) advNone.addEventListener('click', () => advSelect(() => false));
+  const advMode = document.getElementById('adv-mode');
+  if (advMode) advMode.addEventListener('change', () => {
+    const el = document.getElementById('ap-mode');
+    if (el) el.value = advMode.value;
+  });
 
   // Live progress + per-tab run results streamed from the background worker.
   extApi.runtime.onMessage.addListener((msg) => {
@@ -909,15 +1464,28 @@ function wireTabsView() {
     if (msg.type === 'autopilot-progress') {
       const p = msg.payload || {};
       setTabsStatus(`${p.host || ''} · step ${p.stepIndex || 0} · ${p.message || ''}`);
+      setAdvStatus(`${p.host || ''} · step ${p.stepIndex || 0} · ${p.message || ''}`);
+      setProgressHead(
+        p.host ? `Applying on ${p.host}` : 'Applying…',
+        `${p.phase || 'working'} · step ${p.stepIndex || 0}${p.filled != null ? ` · ${p.filled} filled` : ''}`,
+        true);
+      scheduleStepsRefresh();
     } else if (msg.type === 'autopilot-queue') {
       const p = msg.payload || {};
       setTabsStatus(`(${p.index}/${p.total}) ${p.title || p.url}`);
+      setProgressHead(`Tab ${p.index}/${p.total}`, p.title || p.url || '', true);
+      scheduleStepsRefresh();
     } else if (msg.type === 'autopilot-opening') {
       const p = msg.payload || {};
       setTabsStatus(`Opening the saved job page you weren't on — ${p.title || p.url}`);
+      scheduleStepsRefresh();
     } else if (msg.type === 'autopilot-run-finished') {
       apRunning = false;
       setAutoBusy(false);
+      const done = msg.payload || {};
+      setProgressHead('Run finished', `${done.ran || 0} tab(s) processed · ${done.failed || 0} stopped`, false);
+      refreshSteps().catch(() => {});
+      renderRunHistory().catch(() => {});
       /*
        * The run-all response carries a per-tab breakdown that is more useful
        * than a count, and it can land after this broadcast. Only fall back to
@@ -1100,7 +1668,59 @@ async function init() {
   }
 }
 
+/*
+ * A failed save is invisible by default: `StorageLib.set()` now reports it, and
+ * the worker keeps the merged list, but nobody reads a console. This is the one
+ * line that turns "my answers sometimes don't save" into something the user can
+ * act on (the button opens Settings → Data, where every failure is listed).
+ */
+async function refreshStorageWarning() {
+  const box = document.getElementById('storage-warning');
+  if (!box) return;
+  let report = null;
+  try {
+    report = await extApi.runtime.sendMessage({ type: 'storage-health' });
+  } catch (_) {
+    report = null;
+  }
+  const failures = (report && Array.isArray(report.failures)) ? report.failures : [];
+  if (!failures.length) {
+    box.hidden = true;
+    return;
+  }
+  const newest = failures[failures.length - 1];
+  const text = document.getElementById('storage-warning-text');
+  text.textContent = `${failures.length} save${failures.length === 1 ? '' : 's'} failed — ` +
+    `${newest.message}. Your newest answers may not have been kept.`;
+  box.hidden = false;
+  box.title = failures.map((f) => new Date(f.at).toLocaleString() + ' — ' + f.message).join('\n');
+}
+
 async function boot() {
+  // The registered list is storage-backed, so it renders without a page scan.
+  loadJobs().catch(() => {});
+  refreshStorageWarning().catch(() => {});
+  document.getElementById('storage-warning-open').addEventListener('click', () => {
+    extApi.runtime.openOptionsPage().catch(() => {});
+  });
+  // Progress + console sync are storage/console-backed too — seed them up front
+  // so the Progress tab is useful even before anything has run.
+  refreshSteps().catch(() => {});
+  renderRunHistory().catch(() => {});
+  refreshConsoleSync().catch(() => {});
+  /* An empty profile is the one case where pulling from the console cannot
+   * overwrite anything: restore the CV and learned answers instead of making
+   * the user fill them twice. */
+  try {
+    const saved = await StorageLib.getProfile();
+    const hasCv = !!(saved && saved.basics && String(saved.basics.fullName || '').trim());
+    if (!hasCv) {
+      const pulled = await extApi.runtime.sendMessage({ type: 'sync.pull' }).catch(() => null);
+      if (pulled && pulled.ok && (pulled.imported || []).length) {
+        recordStep('info', `Restored ${pulled.imported.length} section(s) from the desktop console`);
+      }
+    }
+  } catch (_) {}
   // Seed the autopilot controls from saved settings before the page scan runs.
   try {
     const settings = await StorageLib.getSettings();
@@ -1108,6 +1728,22 @@ async function boot() {
     const sel = document.getElementById('ap-mode');
     if (ap.mode && sel) sel.value = ap.mode;
     document.getElementById('ap-hint').textContent = AP_HINTS[ap.mode || 'fill-and-step'] || '';
+
+    const llm = settings.llm || {};
+    const advMode = document.getElementById('adv-mode');
+    if (advMode) advMode.value = ap.mode || 'fill-and-step';
+    const advAi = document.getElementById('adv-ai');
+    if (advAi) advAi.checked = ap.answerQuestions !== false;
+    const advVision = document.getElementById('adv-vision');
+    if (advVision) advVision.checked = ap.visionFallback !== false;
+    const advNote = document.getElementById('adv-ai-status');
+    if (advNote) {
+      advNote.textContent = !String(llm.visionModel || '').trim()
+        ? 'No vision model is set — “Read the screen” has nothing to run with (Settings → Models).'
+        : (llm.enabled === false
+          ? 'AI is switched off in Settings → AI — open questions will be left for you.'
+          : '');
+    }
   } catch (_) {}
   await init();
   if (!(await StorageLib.getSettings()).autopilot.scanAllTabs) return;

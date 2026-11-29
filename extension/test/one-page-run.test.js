@@ -38,6 +38,7 @@ function makeChrome(store) {
     created: [],
     removed: [],
     navigations: [],
+    reloads: [],
     runs: [],
     maxLivePostings: 0,
     listener: null,
@@ -90,8 +91,15 @@ function makeChrome(store) {
         if (i >= 0) state.tabs.splice(i, 1);
         return Promise.resolve();
       },
+      reload: (id) => {
+        state.reloads.push(id);
+        return Promise.resolve();
+      },
       sendMessage: (tabId, msg) => {
         const type = msg && msg.type;
+        /* A discarded tab has no renderer: the real browser throws here. */
+        const tab = state.tabs.find((t) => t.id === tabId);
+        if (tab && tab.discarded) return Promise.reject(new Error('Cannot access contents of the tab'));
         if (type === 'ping') return Promise.resolve({ ok: true });
         if (type === 'scan') return Promise.resolve({ total: 0, fillable: 0 });
         if (type === 'capture-job') return Promise.resolve({ ok: false });
@@ -256,12 +264,12 @@ test('the next run reuses that page instead of opening a second one', async () =
   assert.equal(res.searchTab.created, false);
 });
 
-test('the user\'s own filtered search is adopted, and a deeper page is put back on page 1', async () => {
+test('a deeper page of the user\'s filtered search is opened on page 1 in a new tab — their page is never reloaded', async () => {
   const store = {};
   seed(store);
   const { chrome, state } = makeChrome(store);
   /* The chips the extension cannot build itself (f_I industry ids) are in the
-   * user's tab. Adopting the tab is what keeps them. */
+   * user's tab. Copying its URL is what keeps them. */
   state.tabs.push({
     id: 7,
     url: 'https://www.linkedin.com/jobs/search/?keywords=old+search&f_I=4%2C96&f_TPR=r604800&start=50&currentJobId=9',
@@ -271,18 +279,38 @@ test('the user\'s own filtered search is adopted, and a deeper page is put back 
 
   const res = await startRun(state);
   assert.equal(res.ok, true);
-  assert.equal(state.created.filter((t) => String(t.url).startsWith(SEARCH_URL_START)).length, 0,
-    'a second LinkedIn page was opened');
-  assert.equal(state.navigations.length, 1, 'the open results tab was not put back on page 1');
-  assert.equal(state.navigations[0].tabId, 7);
-  const url = new URL(state.navigations[0].url);
+  assert.equal(state.navigations.length, 0, 'the user\'s page was reloaded');
+  assert.equal(state.reloads.length, 0, 'the user\'s page was reloaded');
+  const opened = state.created.filter((t) => String(t.url).startsWith(SEARCH_URL_START));
+  assert.equal(opened.length, 1, 'page 1 of the open search was not opened');
+  const url = new URL(opened[0].url);
   assert.equal(url.searchParams.has('start'), false, 'page 1, not the old page 3');
   assert.equal(url.searchParams.get('keywords'), 'old search', 'its own keywords were replaced by the settings ones');
   assert.equal(url.searchParams.get('f_I'), '4,96', 'its industry filter was dropped');
   assert.equal(url.searchParams.get('f_TPR'), 'r604800', 'its own date window was replaced');
-  assert.equal(res.searchTab.navigated, true);
+  assert.equal(res.searchTab.navigated, false);
   assert.equal(res.searchTab.adopted, true);
-  assert.equal(res.searchTab.created, false);
+  assert.equal(res.searchTab.created, true);
+});
+
+test('a tab the browser unloaded is a skip, never a reload', async () => {
+  const store = {};
+  seed(store);
+  const { chrome, state } = makeChrome(store);
+  state.tabs.push({
+    id: 21,
+    url: 'https://www.linkedin.com/jobs/view/99/',
+    title: 'Operations Manager · LinkedIn',
+    status: 'unloaded', discarded: true, windowId: 1,
+  });
+  loadWorker(state, chrome);
+
+  const res = await startRun(state);
+  assert.equal(res.ok, true);
+  assert.deepEqual(state.reloads, [], 'a discarded tab was reloaded');
+  assert.equal(state.navigations.length, 0, 'a page was navigated');
+  const row = res.tabs.find((t) => t.tabId === 21);
+  assert.ok(row && /never reloads a page/i.test(row.error || ''), JSON.stringify(row));
 });
 
 test('an open search already on page 1 is used untouched — no navigation, no second tab', async () => {
@@ -339,6 +367,64 @@ test('a posting that is already open is worked in place, not opened twice', asyn
   assert.ok(reuseRow && reuseRow.reused === true, JSON.stringify(res.openedTabs));
 });
 
+/*
+ * Advanced apply: the queue the popup's Advanced tab drives. The one rule it
+ * changes is that a tab the user explicitly picked is driven even when no board
+ * adapter recognises the site — employers' own careers pages, one-off ATS
+ * skins. It must never leak into a run the user did not pick tab by tab.
+ */
+test('advanced apply drives a ticked page no board recognises', async () => {
+  const store = {};
+  seed(store);
+  const { chrome, state } = makeChrome(store);
+  /* A company's own ATS on a host no adapter knows, at a path the generic
+   * fallback does not match (/job, /career, /apply, /position, /role …). */
+  const own = { id: 21, url: 'https://talent.acme-aerospace.example/opportunities/88213-regional-operations-manager', title: 'Regional Operations Manager', status: 'complete', windowId: 1 };
+  state.tabs.push(own);
+  loadWorker(state, chrome);
+
+  const runAll = (payload) => new Promise((resolve) => {
+    const kept = state.listener({ type: 'autopilot.run-all', payload }, {}, resolve);
+    assert.equal(kept, true, 'the run-all handler answers asynchronously');
+  });
+
+  /* Without advanced it is a skip with a named reason, never a silent drop. */
+  const plain = await runAll({ tabIds: [21], mode: 'fill-and-step', userInitiated: true });
+  assert.equal(plain.ran, 0, 'an unrecognised page was driven without being picked');
+  assert.match((plain.skipped || []).map((s) => s.reason).join(' '), /not recognized as a job page/i);
+
+  /* Picked by the user, it runs. */
+  const adv = await runAll({ tabIds: [21], advanced: true, mode: 'fill-and-step', userInitiated: true });
+  assert.equal(adv.ok, true);
+  assert.equal(adv.ran, 1, JSON.stringify(adv.skipped));
+  assert.equal(adv.results[0].tabId, 21);
+});
+
+test('advanced apply still refuses everything it should', async () => {
+  const store = {};
+  seed(store);
+  store.settings.blockedSites = ['blocked.example.com'];
+  const { chrome, state } = makeChrome(store);
+  state.tabs.push(
+    { id: 31, url: 'https://blocked.example.com/jobs/apply', title: 'Blocked', status: 'complete', windowId: 1 },
+    { id: 32, url: 'https://www.linkedin.com/jobs/search/?keywords=ops', title: 'Jobs list', status: 'complete', windowId: 1 },
+    { id: 33, url: 'https://example.com/files/spec.PDF', title: 'PDF', status: 'complete', windowId: 1 },
+  );
+  loadWorker(state, chrome);
+
+  const adv = await new Promise((resolve) => {
+    state.listener({
+      type: 'autopilot.run-all',
+      payload: { tabIds: [31, 32, 33], advanced: true, mode: 'fill-and-step', userInitiated: true },
+    }, {}, resolve);
+  });
+  assert.equal(adv.ran, 0, JSON.stringify(adv.results));
+  const reasons = (adv.skipped || []).map((s) => s.reason).join(' | ');
+  assert.match(reasons, /block list/i, reasons);
+  assert.match(reasons, /results page/i, reasons);
+  assert.match(reasons, /cannot be scripted/i, reasons);
+});
+
 test('a posting that stopped for the user Submit is left open', async () => {
   const store = {};
   seed(store);
@@ -353,4 +439,56 @@ test('a posting that stopped for the user Submit is left open', async () => {
   for (const t of postings) {
     assert.ok(!state.removed.includes(t.id), 'a posting waiting for the user was closed');
   }
+});
+
+/*
+ * The desktop console hands the browser ONE command and keeps returning it
+ * until a result arrives. MV3 kills the service worker constantly, so a worker
+ * that remembered the handled id only in memory ran the same auto-apply again
+ * on every wake — tabs opening and the search page resetting while the user was
+ * doing something else.
+ */
+test('a console command is picked up once, even after the worker restarts', async () => {
+  const store = {};
+  seed(store);
+  const { chrome, state } = makeChrome(store);
+  loadWorker(state, chrome);
+
+  const pending = {
+    id: 'c-test-1',
+    type: 'autopilot.start-run',
+    payload: { mode: 'full', userInitiated: true },
+    queuedAt: Date.now(),
+  };
+  globalThis.fetch = (url, opts) => {
+    const isPoll = String(url).endsWith('/command') && !(opts && opts.method === 'POST');
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(isPoll ? { ok: true, command: pending } : { ok: true }),
+    });
+  };
+
+  const poll = (s) => new Promise((resolve) => {
+    const kept = s.listener({ type: 'bridge.pollCommands' }, {}, resolve);
+    assert.equal(kept, true, 'the poll handler answers asynchronously');
+  });
+
+  await poll(state);
+  const afterFirst = state.created.length;
+  assert.ok(afterFirst > 0, 'the first poll did not run the command');
+
+  /* The worker is killed and started again with the same store — exactly what
+   * MV3 does after a few idle seconds. */
+  loadWorker(state, chrome);
+  globalThis.fetch = (url, opts) => {
+    const isPoll = String(url).endsWith('/command') && !(opts && opts.method === 'POST');
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(isPoll ? { ok: true, command: pending } : { ok: true }),
+    });
+  };
+  await poll(state);
+  assert.equal(state.created.length, afterFirst, 'the restarted worker ran the same command again');
 });

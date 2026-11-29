@@ -24,6 +24,36 @@
  * (plain Node tests); test/content-files.test.js fails if it drifts from the
  * real manifest.
  */
+/*
+ * One rule for "never run on these sites".
+ *
+ * The list is a textarea, so people paste real URLs ("https://mail.google.com/
+ * mail/u/0") as often as bare hosts. Comparing that string to a hostname can
+ * never match, so the block was silently ignored — exactly the promise this
+ * feature makes. Normalise the entry to a host and match it exactly, as a
+ * parent domain, or (for a bare word like "workable") as one of the host's
+ * labels. Substring matching is deliberately gone: it blocked innocent hosts
+ * (an entry of "app" hit "apply.workable.com").
+ */
+globalThis.jafBlockedHostMatch = function jafBlockedHostMatch(host, list) {
+  const self = String(host || '').trim().toLowerCase().replace(/^www\./, '');
+  if (!self) return false;
+  for (const raw of (list || [])) {
+    const entry = String(raw || '').trim().toLowerCase();
+    if (!entry) continue;
+    const blk = entry
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+      .split('/')[0]
+      .split('?')[0].split('#')[0]
+      .split(':')[0]
+      .replace(/^www\./, '');
+    if (!blk) continue;
+    if (self === blk || self.endsWith('.' + blk)) return true;
+    if (blk.indexOf('.') === -1 && self.split('.').includes(blk)) return true;
+  }
+  return false;
+};
+
 globalThis.jafContentScriptFiles = function jafContentScriptFiles() {
   const FALLBACK = [
     'lib/api.js',

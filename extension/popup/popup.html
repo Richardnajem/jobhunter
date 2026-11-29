@@ -14,11 +14,18 @@
   </header>
 
   <nav class="views">
-    <button class="view-btn active" data-view="page" type="button">This page</button>
-    <button class="view-btn" data-view="tabs" type="button">Tabs &amp; Autopilot <span id="tab-count" class="pill"></span></button>
+    <button class="view-btn active" data-view="page" type="button">Page</button>
+    <button class="view-btn" data-view="apply" type="button">Apply <span id="tab-count" class="pill"></span></button>
+    <button class="view-btn" data-view="progress" type="button">Progress <span id="pg-count" class="pill"></span></button>
   </nav>
 
   <section id="view-page" class="view-panel active">
+    <!-- A save that failed is a lost answer; say so where the user looks. -->
+    <div id="storage-warning" class="warn-line" hidden>
+      <span id="storage-warning-text"></span>
+      <button type="button" id="storage-warning-open">Details</button>
+    </div>
+
     <div class="stats" id="stats" hidden>
       <div class="stat"><b id="c-cv">0</b><span>from CV</span></div>
       <div class="stat"><b id="c-mem">0</b><span>remembered</span></div>
@@ -71,7 +78,7 @@
     <button id="btn-reload-tab" hidden style="margin: 8px 0; background: #374151; color: #fff;">↻ Refresh tab to connect</button>
   </section>
 
-  <section id="view-tabs" class="view-panel">
+  <section id="view-apply" class="view-panel">
     <label class="cell">
       <span>Autopilot mode</span>
       <select id="ap-mode">
@@ -96,6 +103,18 @@
       <div id="match-results" class="run-results" hidden></div>
     </section>
 
+    <section id="jobs-block" class="search-block">
+      <div class="run-group">Registered jobs <span id="jobs-count" class="pill">0</span></div>
+      <p id="jobs-status" class="sub"></p>
+      <p class="auto-hint">Every posting a results page was read for is saved here with its score and the reason — matched or not. Mark the ones you want with “Apply to this”, rule the rest out, then apply to your picks. Your choices survive a re-scan.</p>
+      <label class="check-line"><input type="checkbox" id="jobs-submit" checked> Submit the applications I picked</label>
+      <div class="btn-row">
+        <button id="btn-jobs-register" type="button">🔎 Register this page's jobs</button>
+        <button id="btn-jobs-apply" class="primary" type="button">⚡ Apply to my picks</button>
+      </div>
+      <div id="jobs-results" class="run-results" hidden></div>
+    </section>
+
     <div class="btn-row">
       <button id="btn-scan-tabs" class="primary" type="button">🔎 Read all tabs</button>
       <button id="btn-run-all" type="button">🚀 Run on job tabs</button>
@@ -106,6 +125,73 @@
     <p id="tabs-why" class="why-line" hidden></p>
     <div id="run-results" class="run-results" hidden></div>
     <div id="tabs-list" class="tabs-list" hidden></div>
+  </section>
+
+    <section class="adv-block">
+      <div class="run-group">Advanced — apply on the tabs I pick <span id="adv-count" class="pill"></span></div>
+      <p class="auto-hint">Reads the tabs you actually have open, then drives the ones you tick — including pages JobHunter has no board adapter for (an employer's own careers page, a one-off ATS). The local model answers questions, and the vision model can read the screen when the page defeats the field detector. The submit gate is unchanged: mode <b>Full</b> is the only mode that clicks Submit.</p>
+
+    <div class="btn-row">
+      <button id="btn-adv-scan" class="primary" type="button">🔎 Read my tabs</button>
+      <button id="btn-adv-stop" type="button">■ Stop</button>
+    </div>
+
+    <label class="cell">
+      <span>Mode for this run</span>
+      <select id="adv-mode">
+        <option value="fill-only">Fill only — never click</option>
+        <option value="fill-and-step" selected>Fill &amp; step through — stop before Submit</option>
+        <option value="full">Fully autonomous — clicks Submit too</option>
+      </select>
+    </label>
+
+    <section class="toggles">
+      <label><input type="checkbox" id="adv-ai" checked> Answer questions with the local model</label>
+      <label><input type="checkbox" id="adv-vision" checked> Read the screen with the vision model when the DOM stalls</label>
+      <p id="adv-ai-status" class="sub"></p>
+    </section>
+
+    <div class="btn-row">
+      <button id="btn-adv-jobpages" type="button">Job pages</button>
+      <button id="btn-adv-all" type="button">Select all</button>
+      <button id="btn-adv-none" type="button">Clear</button>
+    </div>
+
+    <p id="adv-status" class="status-line"></p>
+    <div id="adv-tabs" class="tabs-list" hidden></div>
+      <button id="btn-adv-run" class="primary auto-start" type="button">🚀 Apply on selected tabs</button>
+      <div id="adv-results" class="run-results" hidden></div>
+    </section>
+  </section>
+
+  <section id="view-progress" class="view-panel">
+    <div class="progress-head">
+      <span id="pg-dot" class="progress-dot"></span>
+      <div>
+        <b id="pg-title">Idle</b>
+        <p id="pg-sub" class="sub">No run right now. Start one from Apply.</p>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button id="btn-pg-stop" type="button">■ Stop the run</button>
+      <button id="btn-pg-refresh" type="button">↻ Refresh</button>
+      <button id="btn-pg-clear" type="button">Clear steps</button>
+    </div>
+
+    <div class="run-group">Steps taken <span id="pg-step-count" class="pill">0</span></div>
+    <ol id="pg-steps" class="step-list">
+      <li class="step empty">Nothing yet — the steps appear here while JobHunter is applying in this browser.</li>
+    </ol>
+
+    <div class="run-group">Recent runs</div>
+    <div id="pg-history" class="tabs-list"></div>
+
+    <div class="run-group">Desktop console</div>
+    <p id="pg-sync" class="sub">Checking the console…</p>
+    <div class="btn-row">
+      <button id="btn-pg-sync" type="button">↔ Sync CV &amp; answers now</button>
+    </div>
   </section>
 
   <footer>

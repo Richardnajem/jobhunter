@@ -110,6 +110,28 @@ test('the description adds evidence, but the title stays dominant', () => {
   assert.equal(rich.family, 'operations');
 });
 
+test('a description that names the CV roles matches a creatively-worded title', () => {
+  const r = score('Client Growth Lead', {
+    description: 'Own the B2B sales pipeline, run account management for key clients, close revenue deals ' +
+      'and protect client retention across the region.',
+  });
+  assert.equal(r.basis, 'description', 'the answer says it was the body, not the title');
+  assert.equal(r.matched, true, `${r.score} (${r.reason})`);
+  assert.ok(r.score >= M.DEFAULT_MIN_SCORE && r.score <= 60, `description evidence stays below a title hit: ${r.score}`);
+  assert.match(r.reason, /description/);
+});
+
+
+test('a weak or unrelated description does not rescue an unrelated title', () => {
+  const nurse = score('Registered Nurse', { description: 'Patient care, shift handovers, clinical documentation.' });
+  assert.equal(nurse.matched, false);
+  assert.match(nurse.reason, /none of the CV roles/);
+
+  const oneMention = score('Client Growth Lead', { description: 'You will own sales.' });
+  assert.equal(oneMention.matched, false, `${oneMention.score} (${oneMention.reason})`);
+  assert.match(oneMention.reason, /below the 50 threshold/);
+});
+
 test('minScore is honoured and the reason explains a below-threshold skip', () => {
   const targets = M.buildTargets(PROFILE, SETTINGS);
   const low = M.scoreJob({ title: 'Customer Experience Manager' }, targets, { minScore: 0 });

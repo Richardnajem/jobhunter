@@ -268,6 +268,13 @@ async function main() {
         tabRuns: [
           { id: 'r1', ts: now - 120000, tabId: 12, url: 'https://www.linkedin.com/jobs/view/1', host: 'linkedin.com', board: 'linkedin', mode: 'fill-and-step', ok: true, phase: 'awaiting-user', filled: 14, aiAnswered: 3, awaitingUser: true, stopReason: 'Reached the final Submit — stopping so you can review before sending', steps: ['Run started on LinkedIn', 'Filled 14 fields', 'Reached the final Submit — stopping'] },
         ],
+        /* The browser's live step log, in the shape the extension writes it. */
+        runSteps: [
+          { at: now - 9000, host: 'linkedin.com', phase: 'start', stepIndex: 0, level: 'info', message: 'Run started on LinkedIn · mode=fill-and-step' },
+          { at: now - 7000, host: 'linkedin.com', phase: 'fill', stepIndex: 1, level: 'ok', message: 'AI ready — qwen2.5-vl-7b-instruct is answering' },
+          { at: now - 3000, host: 'linkedin.com', phase: 'fill', stepIndex: 1, level: 'skip', message: 'AI answered none — 1 question(s) had no confident answer' },
+          { at: now - 1000, host: 'linkedin.com', phase: 'step', stepIndex: 1, level: 'ok', message: 'Reached the final Submit — stopping so you can review before sending' },
+        ],
       },
     };
 
@@ -279,50 +286,83 @@ async function main() {
     check('bridge accepted the bundle', push.ok === true && (push.imported || []).length > 0, push);
     await sleep(1500); // store-changed event → renderer reload
 
-    const readView = async (index, selector) => {
-      await evalJs(`document.querySelectorAll('#nav button')[${index}].click(); true`);
+    // Select by visible label, not position: the nav has gained items before
+    // (Browser tabs, Models) and positional indexes silently read the wrong view.
+    const readView = async (label, selector) => {
+      const clicked = await evalJs(`(() => {
+        const b = [...document.querySelectorAll('#nav button')].find((x) => (x.innerText || '').includes(${JSON.stringify(label)}));
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      if (!clicked) throw new Error(`No nav button for "${label}"`);
       await sleep(700);
       return evalJs(`({ text: document.getElementById('view').innerText, nodes: document.getElementById('view').childElementCount })`);
     };
 
-    const dash = await readView(0, null);
+    const dash = await readView('Dashboard', null);
     check('dashboard tiles show collected totals', /14/.test(dash.text) && /Captured|Jobs captured/.test(dash.text), dash.text.slice(0, 240));
     check('dashboard proves the CV is being used', /fields filled/.test(dash.text), dash.text.slice(0, 300));
 
-    const cvView = await readView(1, null);
+    check('dashboard shows the live run panel', /Live run/.test(dash.text), dash.text.slice(0, 300));
+    check('live panel names the run in progress', /Running now/.test(dash.text), dash.text.slice(0, 200));
+    check('live steps show the model verdict', /qwen2\.5-vl-7b-instruct is answering/.test(dash.text), dash.text.slice(0, 700));
+    check('live steps keep the host and phase', /linkedin\.com/.test(dash.text) && /fill/.test(dash.text), dash.text.slice(0, 700));
+    check('live steps colour-code skips against ok steps',
+      await evalJs(`(() => !!document.querySelector('.step.lvl-skip') && !!document.querySelector('.step.lvl-ok'))()`));
+
+    /* A step that arrives while the console is open must appear on its own —
+       that is the difference between "live" and "refreshed the page". */
+    await fetch(`http://127.0.0.1:${BRIDGE_PORT}/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: { runSteps: [
+        { at: now - 1000, host: 'linkedin.com', phase: 'step', stepIndex: 1, level: 'ok', message: 'Reached the final Submit — stopping so you can review before sending' },
+        { at: Date.now(), host: 'linkedin.com', phase: 'fill', stepIndex: 2, level: 'info', message: 'LIVE-CHECK step pushed while the console was open' },
+      ] } }),
+    }).catch(() => {});
+    let liveSeen = false;
+    for (let i = 0; i < 10; i++) {
+      await sleep(700);
+      const t = await evalJs(`document.getElementById('view').innerText`).catch(() => '');
+      if (/LIVE-CHECK step pushed while the console was open/.test(t)) { liveSeen = true; break; }
+    }
+    check('a step pushed while the console is open appears without navigating', liveSeen);
+
+    const cvView = await readView('My CV', null);
     check('CV view shows the collected name', cvView.text.includes('Richard Najem'), cvView.text.slice(0, 200));
     check('CV view shows the headline', cvView.text.includes('Senior Operations & Admin Specialist'), cvView.text.slice(0, 200));
     check('CV view shows work history', /Kangaroo Rewards/.test(cvView.text), cvView.text.slice(0, 400));
 
-    const qView = await readView(2, null);
+    const qView = await readView('Q&A Memory', null);
     check('Q&A view lists remembered answers', qView.text.includes('notice period') || qView.text.includes('What is your notice period?'), qView.text.slice(0, 240));
     check('Q&A view shows the remembered values', /1 month/.test(qView.text) && /20,000 AED/.test(qView.text), qView.text.slice(0, 320));
 
-    const jobsView = await readView(3, null);
+    const jobsView = await readView('Jobs', null);
     check('Jobs view lists captured postings', /Operations Manager/.test(jobsView.text) && /Warehouse Lead/.test(jobsView.text), jobsView.text.slice(0, 240));
     check('Jobs view shows the board adapter', /linkedin/i.test(jobsView.text), jobsView.text.slice(0, 300));
     check('Jobs view has no un-rendered element text', !/HTMLSpanElement|HTMLDivElement|object HTML/i.test(jobsView.text), jobsView.text.slice(0, 300));
     check('Q&A view has no un-rendered element text', !/HTMLSpanElement|HTMLDivElement|object HTML/i.test(qView.text), qView.text.slice(0, 300));
 
-    const appsView = await readView(4, null);
+    const appsView = await readView('Applications', null);
     check('Applications view lists the runs', /Airbotix/.test(appsView.text) && /Gulf Logistics/.test(appsView.text), appsView.text.slice(0, 240));
     check('Applications view shows filled counts', /14/.test(appsView.text), appsView.text.slice(0, 300));
 
-    const lessonsView = await readView(5, null);
+    const lessonsView = await readView('Lessons learned', null);
     check('Lessons view groups by site', /linkedin\.com/.test(lessonsView.text) && /bayt\.com/.test(lessonsView.text), lessonsView.text.slice(0, 240));
     check('Lessons view shows the learned selector', /button\.jobs-apply-button/.test(lessonsView.text), lessonsView.text.slice(0, 400));
     check('Lessons view marks AI-learned lessons', /llm/.test(lessonsView.text), lessonsView.text.slice(0, 400));
 
-    const errView = await readView(6, null);
+    const errView = await readView('Errors', null);
     check('Errors view lists the failure', /workday\.com/.test(errView.text) && /did nothing/.test(errView.text), errView.text.slice(0, 240));
     check('Errors view shows the repeat count', /3×/.test(errView.text), errView.text.slice(0, 300));
 
-    const runsView = await readView(7, null);
+    const runsView = await readView('Autopilot runs', null);
     check('Runs view shows the run', /linkedin\.com/i.test(runsView.text) && /fill-and-step/i.test(runsView.text), runsView.text.slice(0, 240));
     // Badge text is uppercased by CSS, so compare case-insensitively.
     check('Runs view shows the submit gate result', /stopped before submit/i.test(runsView.text), runsView.text.slice(0, 400));
 
-    const dataView = await readView(9, null);
+    const dataView = await readView('Data & Sync', null);
     check('Data view offers CV import and export', /Import CV/.test(dataView.text) && /Export CV/.test(dataView.text), dataView.text.slice(0, 300));
     check('Data view offers a full backup', /Export everything/.test(dataView.text), dataView.text.slice(0, 300));
     check('Data view lists board adapters', /linkedin/.test(dataView.text) && /workday/.test(dataView.text), dataView.text.slice(0, 400));

@@ -48,6 +48,29 @@
   const Log = globalThis.JafLog || { info() {}, ok() {}, skip() {}, error() {} };
   const SENSITIVE_RE = /password|passcode|social security|ssn|credit card|card number|cvv|security code|bank account|passport number|national id|agreement|terms|consent|signature|i certify/i;
 
+  /*
+   * Controls that are never a step forward on an application.
+   *
+   * These are the page's own furniture — the site header, the save/share/message
+   * buttons beside the posting, "Show more" expanders and results pagination.
+   * A run that clicks one of them is the "it presses random buttons" report:
+   * on LinkedIn that is Save, Follow, Message, Show more, or the list's
+   * "Next page". No role (apply / next / submit) may ever pick one.
+   */
+  const NEVER_CONTROL_RE = /^(?:back|previous|cancel|close|dismiss|discard|skip|not now|maybe later|save|saved|save job|unsave|unsaved|follow|unfollow|following|share|report|message|block|not interested|show more|see more|show less|load more|see all|more|next page|previous page|page \d+|pagination|apply filters|clear|clear all|reset|undo|upload|remove|delete|edit|preview|download|print|copy link|sign in|log in|join now|learn more|skip to content|sort|sort by|sorted by|date posted|most recent|most relevant|all filters|show filters|hide filters|filter results|reset filters|clear filters|experience level|job type|on site|remote|hybrid|full time|part time|salary)\b/i;
+
+  /*
+   * Controls already clicked in this run → the label they had at that moment.
+   *
+   * LinkedIn's Easy Apply footer is ONE button whose label changes from "Next"
+   * to "Review" to "Submit application", so "never click the same element
+   * twice" cannot be the rule. The rule is: never click the same element twice
+   * with the same label. A control that is still sitting there, unchanged after
+   * it was clicked, is not a step forward — clicking it again is a double action
+   * (or a double submit), and neighbours in that state are page furniture.
+   */
+  let clickedLabels = new WeakMap();
+
   const DEFAULT_AP = {
     enabled: false,
     mode: 'fill-and-step',
@@ -82,6 +105,9 @@
       stopReason: '',
       startedAt: 0,
       endedAt: 0,
+      /* The last control this run clicked, so a control that simply stayed put
+       * can be named in the stop reason instead of "nothing found". */
+      lastAction: null,
     };
   }
 
@@ -197,6 +223,48 @@
       el.id,
     ];
     return bits.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  /* The best available human label for a control (own text, then aria-label,
+   * then the short textContent of a button-like element). */
+  function controlLabelFor(el) {
+    if (!el) return '';
+    return String(labelText(el) || interactiveText(el) || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /* Is this element part of the site's own chrome (nav / header / footer)?
+   * A dialog is never chrome, even when it is rendered inside one. */
+  function insidePageChrome(el) {
+    try {
+      if (!el || typeof el.closest !== 'function') return false;
+      if (el.closest('[role="dialog"], dialog, .artdeco-modal, [aria-modal="true"]')) return false;
+      return !!el.closest('nav, header, [role="banner"], [role="navigation"], [role="contentinfo"]');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /*
+   * May this control be clicked for `role`?
+   *
+   * Four independent refusals, because each one alone has caused a wrong click:
+   * not visible / disabled, a label that is never a step forward (NEVER_CONTROL_RE),
+   * a pagination control pretending to be "Next", and anything outside the open
+   * dialog — plus anything already clicked in this run.
+   */
+  function isUsableControl(el, role) {
+    if (!el || !isVisible(el)) return false;
+    if (el.disabled === true) return false;
+    try {
+      if (el.getAttribute && String(el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return false;
+    } catch (_) {}
+    const text = controlLabelFor(el);
+    /* Same element, same label as when we clicked it → already done. */
+    if (clickedLabels.has(el) && clickedLabels.get(el) === text) return false;
+    if (text && NEVER_CONTROL_RE.test(text)) return false;
+    if (role === 'next' && /\bnext\s+page\b|\bprevious\s+page\b|\bpage\s+\d+\b/i.test(text)) return false;
+    if (insidePageChrome(el)) return false;
+    return true;
   }
 
   /* Collect elements matching any selector across the document, same-origin
@@ -446,31 +514,76 @@
     return roots;
   }
 
-  function findByText(hints, roots) {
+  function activeScope() {
+    /*
+     * An open dialog (LinkedIn's Easy Apply, a Workday modal, a "leaving this
+     * site" prompt) owns the next action. Searching the whole page while it is
+     * open is how the run clicked the posting's Save / Follow / Show more
+     * buttons instead of the dialog's Next: those are the only controls whose
+     * text the page-level search can match. */
+    const dialogs = visibleDialogs();
+    return dialogs.length ? dialogs : null;
+  }
+
+  function escapeRe(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  /* How well a control's label matches a hint: exact label 3, starts with it 2,
+   * the hint as a whole word 1, not at all 0. Substring matching without word
+   * boundaries is what let "Next" match "Next page" and "review" match
+   * "preview". */
+  function textMatchScore(text, needle) {
+    if (!text || !needle) return 0;
+    if (text === needle) return 3;
+    if (text.startsWith(needle)) return 2;
+    try {
+      return new RegExp(`(^|[^a-z0-9])${escapeRe(needle)}($|[^a-z0-9])`, 'i').test(text) ? 1 : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /*
+   * Text fallback for a control — now scored and filtered.
+   *
+   * It used to return the first element in document order whose label merely
+   * *contained* the hint. That is the "random buttons" path: on a LinkedIn
+   * posting the first `a`/`[role=link]` containing "apply" can be above the real
+   * Apply button, and a page-level "review" matched anything with the word in
+   * it. A candidate now has to be a usable control (see isUsableControl) and an
+   * exact label always wins over a partial one.
+   */
+  function findByText(hints, roots, role) {
     const tags = [
       'button', 'a', 'input',
       'div[role="button"]', 'span[role="button"]', '[role="button"]', '[role="link"]',
       'input[type="submit"]', 'input[type="button"]',
     ];
+    let best = null;
+    let bestScore = 0;
     for (const hint of hints || []) {
-      const needle = String(hint).toLowerCase();
+      const needle = String(hint || '').toLowerCase().trim();
+      if (!needle) continue;
       for (const root of roots) {
         for (const tag of tags) {
           let nodes = [];
           try { nodes = root.querySelectorAll(tag); } catch (_) { continue; }
           for (const el of nodes) {
-            const t = labelText(el) || interactiveText(el);
+            const t = controlLabelFor(el);
             if (!t) continue;
-            if (t === needle || t.includes(needle)) {
-              if (!isVisible(el)) continue;
-              if (SENSITIVE_RE.test(t)) continue;
-              return el;
-            }
+            const score = textMatchScore(t, needle);
+            if (!score || score <= bestScore) continue;
+            if (SENSITIVE_RE.test(t)) continue;
+            if (!isUsableControl(el, role)) continue;
+            best = el;
+            bestScore = score;
+            if (score === 3) return best; // an exact label cannot be beaten
           }
         }
       }
     }
-    return null;
+    return best;
   }
 
   /*
@@ -484,6 +597,7 @@
    */
   function clickElement(el) {
     if (!el) return false;
+    try { clickedLabels.set(el, controlLabelFor(el)); } catch (_) {}
     try {
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
     } catch (_) {}
@@ -601,6 +715,62 @@
     return 'unknown';
   }
 
+  /*
+   * Is this page a job application at all?
+   *
+   * Without this check a run started on any tab — an Instagram feed, a news
+   * article, a webmail inbox the user happened to be looking at — went ahead,
+   * filled whatever looked like a field (a comment box, a search box) and only
+   * stopped much later at "no Apply control found". That is the worst possible
+   * behaviour: it touches unrelated pages, then reports a confusing failure.
+   *
+   * Evidence is collected, not guessed, and the run refuses unless at least one
+   * kind is present. A page with no evidence is never touched — not even a
+   * single field. `force` remains for the caller that genuinely knows better
+   * (an employer ATS behind an unusual URL, ticked by the user themselves).
+   */
+  function jobPageEvidence() {
+    const url = location.href;
+    const found = [];
+
+    try {
+      if (JB.isJobBoard(url)) found.push('a known job board');
+      if (JB.isJobListing(url)) found.push('a job-posting address');
+      if (JB.isApplicationUrl(url)) found.push('an application-form address');
+    } catch (_) {}
+
+    /* schema.org JobPosting — what a posting publishes about itself. */
+    try {
+      const ld = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+        .map((s) => s.textContent || '').join(' ');
+      if (/"JobPosting"/i.test(ld)) found.push('JobPosting structured data');
+    } catch (_) {}
+
+    /* An Apply control is the strongest DOM signal there is. */
+    try {
+      const controls = document.querySelectorAll('button, a[href], input[type="submit"]');
+      for (const c of controls) {
+        const text = String(c.textContent || c.value || '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length > 40) continue;
+        if (/^(apply|apply now|apply for this job|easy apply|quick apply|start application|submit application|continue application)$/i.test(text)) {
+          found.push('an Apply control');
+          break;
+        }
+      }
+    } catch (_) {}
+
+    /* A form plus job wording: covers employer careers pages with no markup,
+     * no recognisable board and a button that says "Send". */
+    try {
+      const counts = safeCounts();
+      const body = String((document.body && document.body.innerText) || '').slice(0, 20000);
+      const jobWords = /\b(job|jobs|position|vacancy|vacancies|career|careers|application|applicant|r[eé]sum[eé]|cv|employment|hiring|candidate|recruit)\b/i;
+      if (counts.total >= 2 && jobWords.test(body)) found.push('a form with job wording on the page');
+    } catch (_) {}
+
+    return { ok: found.length > 0, found };
+  }
+
   function safeCounts() {
     try {
       const api = globalThis.JafActions;
@@ -609,21 +779,33 @@
     return { total: 0 };
   }
 
+  /*
+   * The posting on THIS page, read without touching it: schema.org JobPosting
+   * first (it carries the full body), then the DOM selectors.
+   *
+   * The background calls this for a posting it just opened so "does this match
+   * my CV?" is answered by the real description, not by the two-line snippet
+   * the results list showed.
+   */
+  function readJob() {
+    const url = location.href;
+    try {
+      const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map((s) => s.textContent || '');
+      const job = JB.jobFromJsonLdText(scripts, url);
+      if (job && job.title) return job;
+      const docJob = JB.jobFromDocument(document, url);
+      if (docJob && docJob.title) return Object.assign(docJob, { url });
+      return Object.assign(docJob || {}, { url, title: String(document.title || '').slice(0, 300) });
+    } catch (_) {
+      return { url, title: String(document.title || '').slice(0, 300), description: '' };
+    }
+  }
+
   /* Capture the posting metadata from this tab and hand it to the background
    * so "read all tabs" produces a job list. */
   async function captureJob(extra) {
     const url = location.href;
-    let job = null;
-    try {
-      const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map((s) => s.textContent || '');
-      job = JB.jobFromJsonLdText(scripts, url);
-      if (!job || !job.title) {
-        const docJob = JB.jobFromDocument(document, url);
-        job = Object.assign(docJob || {}, { url });
-      }
-    } catch (_) {
-      job = { url, title: String(document.title || '').slice(0, 300) };
-    }
+    const job = readJob();
     const board = JB.boardFor(url);
     const record = Object.assign({
       url,
@@ -702,15 +884,31 @@
     const before = safeCounts();
     let filled = 0;
     let aiAnswered = 0;
+    /* Whatever the site pre-filled on this step is the user's own answer —
+     * learn it before the fill adds anything (nothing is overwritten, so this
+     * is the only moment those values can reach the memory). */
+    try {
+      if (typeof A.learnPrefilled === 'function') await A.learnPrefilled();
+    } catch (_) {}
     try {
       filled = await A.fillAll();
     } catch (e) {
       pushStep(`Fill failed: ${e && e.message ? e.message : e}`, 'error');
     }
     if (ap.answerQuestions) {
+      pushStep('Asking the local model to answer the open questions…');
       try {
-        const r = await A.answerQuestions();
-        aiAnswered = (r && r.filled) || 0;
+        const r = (await A.answerQuestions()) || {};
+        aiAnswered = r.filled || 0;
+        if (r.error) {
+          /* "AI is on" and "the model answered" are different facts. Say the
+           * second one, with the reason, instead of silently reporting 0. */
+          pushStep(`AI did not answer: ${r.error}`, 'skip');
+        } else if (!aiAnswered) {
+          pushStep(r.skipped ? `AI answered none — ${r.skipped} question(s) had no confident answer` : 'AI had nothing to answer on this step', 'skip');
+        } else {
+          pushStep(`AI answered ${aiAnswered} question(s)`, 'ok');
+        }
       } catch (e) {
         pushStep(`AI answer pass failed: ${e && e.message ? e.message : e}`, 'error');
       }
@@ -767,7 +965,7 @@
 
   /* Find the control for a role, consulting learned selectors first. */
   async function findControl(role, ap) {
-    const roots = collectRoots();
+    const roots = activeScope() || collectRoots();
     const base = JB.selectorsFor(location.href)[role] || [];
     let ordered = base;
     if (ap.learning !== false && L) {
@@ -777,7 +975,7 @@
       ordered = selectors;
       if (learned.length) pushStep(`Using ${learned.length} learned selector(s) for "${role}"`, 'info');
     }
-    const candidates = queryCandidates(ordered, roots).filter((c) => isVisible(c.el));
+    const candidates = queryCandidates(ordered, roots).filter((c) => isUsableControl(c.el, role));
     for (const c of candidates) {
       const t = labelText(c.el);
       if (SENSITIVE_RE.test(t) && ap.skipSensitive !== false) {
@@ -788,7 +986,7 @@
     }
     // Text fallback
     const hints = JB.hintsFor(location.href);
-    const byText = findByText(hints[role] || [], roots);
+    const byText = findByText(hints[role] || [], roots, role);
     if (byText) return { el: byText, selector: `text:${role}` };
     return null;
   }
@@ -871,16 +1069,43 @@
       return { ok: false, error: message, host, board: board.id, phase: 'refused', stopReason: message };
     };
 
+    /* Checked before anything else, including the AI preflight: a page on the
+     * never-run list must not even cost a model request. */
+    const blockedSite = globalThis.jafBlockedHostMatch
+      ? globalThis.jafBlockedHostMatch(host, settings.blockedSites)
+      : (settings.blockedSites || []).some((b) => String(b).trim().toLowerCase() === String(host).toLowerCase());
+    if (blockedSite) return refuse(`${host} is on the block list — allow it again from the popup to run here`);
+
     if (!ap.enabled && !o.force) {
       return refuse('Autopilot is off — enable it in Settings → Autopilot, or start the run from the popup which enables it for that run');
     }
     const mode = ['fill-only', 'fill-and-step', 'full'].includes(o.mode) ? o.mode : ap.mode;
 
-    const blocked = (settings.blockedSites || []).some((b) => {
-      const blk = String(b).trim().toLowerCase();
-      return blk && (host === blk || host.endsWith('.' + blk) || host.includes(blk));
-    });
-    if (blocked) return refuse(`${host} is on the block list — allow it again from the popup to run here`);
+    /*
+     * Preflight the model before spending a run on a form.
+     *
+     * A run that reports "AI filled 0" is unreadable: it looks identical for
+     * "no model configured", "the endpoint is down" and "the model had nothing
+     * to add". One short round-trip at the start names the actual case in the
+     * Progress tab, and never blocks the run — filling still happens without AI.
+     */
+    if (ap.answerQuestions) {
+      const llm = settings.llm || {};
+      if (!llm.enabled || !llm.endpoint || !llm.model) {
+        pushStep('AI is switched on for this run but not configured (Settings → AI) — open questions will be left for you', 'skip');
+      } else {
+        try {
+          const api = globalThis.extApi || globalThis.chrome;
+          const check = await api.runtime.sendMessage({ type: 'llm.test', payload: { settings: llm } });
+          const first = check && check.models && check.models[0];
+          const name = (first && (first.id || first.name || first)) || llm.model;
+          if (check && check.ok) pushStep(`AI ready — ${name} is answering`, 'ok');
+          else pushStep(`AI is configured but not answering: ${(check && check.error) || 'no response from the endpoint'} — open questions will be left for you`, 'skip');
+        } catch (e) {
+          pushStep(`Could not check the AI model: ${e && e.message ? e.message : e}`, 'skip');
+        }
+      }
+    }
 
     /* A results list is a queue of postings, not one application. Running
      * autopilot here used to end in "no Apply control found" and hide the real
@@ -895,7 +1120,20 @@
       return refuse(`${allowed.reason} — remove it from Settings → Autopilot to run here`);
     }
 
+    /*
+     * The page gate. Checked before a single field is touched: a run must never
+     * start on a page that is not a job posting or an application form (the tab
+     * the user happens to be on is not consent to fill it).
+     */
+    const evidence = jobPageEvidence();
+    if (!evidence.ok && !o.force) {
+      return refuse(`this page is not a job application or posting (checked: ${host}${location.pathname.slice(0, 40)} — no job-board, posting, Apply control or application form found) — nothing was touched. Open the posting or the application form and run there`);
+    }
+    if (evidence.ok) pushStep(`Page check: this is ${evidence.found[0]}`, 'ok');
+
     state = freshState();
+    /* A new run may legitimately click what an earlier run clicked. */
+    clickedLabels = new WeakMap();
     state.running = true;
     state.phase = 'start';
     state.mode = mode;
@@ -1017,8 +1255,22 @@
          * and runs the same autopilot there (fill → Next → Submit). */
         pushStep('No form in this tab — checking whether the site opened one elsewhere', 'info');
         if (await handoffToExternalTab(mode, 12000)) return;
+        /*
+         * No form here and no tab elsewhere means the Apply click did nothing
+         * useful. The loop used to carry on over whatever the page had, and the
+         * only controls with a matching label on a job posting are its Save /
+         * Follow / Message / pagination buttons — the random clicking. A page
+         * with no application form has no next step, so the run stops and says
+         * why instead of touching it.
+         */
+        const msg = 'Apply was clicked but no application form appeared — stopping instead of clicking page controls';
+        pushStep(msg, 'skip');
+        state.phase = 'done';
+        state.awaitingUser = true;
+        state.stopReason = msg;
+        await recordError('click-apply', msg, domOutline(40));
+        return;
       }
-      if (!opened) pushStep('Apply clicked but no form fields appeared yet — continuing anyway', 'skip');
       await humanDelay(ap);
     }
 
@@ -1048,7 +1300,23 @@
         role = next ? 'submit' : 'next';
       }
       if (!next) {
-        const msg = 'No Next/Continue/Submit control found — form may be single-page or fully filled';
+        /*
+         * Two different truths, and they need different words: either the page
+         * has no forward control at all (single-page form, already complete),
+         * or the control we just clicked is still sitting there unchanged — the
+         * site ignored it. Saying "nothing found" for the second case used to be
+         * the only hint a user got, and the old code's answer was to keep
+         * clicking, which is how a run ended up on the page's other buttons.
+         */
+        const last = state.lastAction;
+        let stuck = false;
+        try {
+          stuck = !!(last && last.el && last.el.isConnected !== false && isVisible(last.el)
+            && controlLabelFor(last.el) === last.label);
+        } catch (_) { stuck = false; }
+        const msg = stuck
+          ? `${last.role === 'submit' ? 'Submit' : 'Next'} control (${last.selector}) is still on screen, unchanged, after it was clicked — the site ignored it, so the run stopped instead of clicking it (or the page's other buttons) again`
+          : 'No Next/Continue/Submit control found — form may be single-page or fully filled';
         pushStep(msg, 'skip');
         if (ap.learning !== false && L) {
           await L.recordFlow(state.host, {
@@ -1059,9 +1327,11 @@
           });
         }
         state.phase = 'done';
+        /* The run's own summary must carry the reason, not a generic string:
+         * "no forward control found" is what the popup and the console show. */
         state.stopReason = pageHasLoginWall()
           ? 'this page is behind a login — sign in from the popup (🔐 Log in), then run again'
-          : 'no forward control found';
+          : msg;
         state.awaitingUser = true;
         return;
       }
@@ -1090,6 +1360,13 @@
       state.phase = isSubmit ? 'submit' : 'step';
       const changed = waitForDomChange(ap.stepTimeoutMs);
       const ok = clickElement(next.el);
+      state.lastAction = {
+        role: isSubmit ? 'submit' : 'next',
+        selector: String(next.selector || ''),
+        label: controlLabelFor(next.el),
+        el: next.el,
+        at: Date.now(),
+      };
       const didChange = await changed;
 
       if (ap.learning !== false && L && ok && next.selector && !String(next.selector).startsWith('text:')) {
@@ -1236,6 +1513,15 @@
       case 'capture-job':
         captureJob().then((job) => sendResponse({ ok: true, job })).catch((e) => sendResponse({ ok: false, error: String(e) }));
         return true;
+      /* The posting's own title/company/description, without saving anything.
+       * Used to score a posting against the CV in the tab already open. */
+      case 'read-job':
+        try {
+          sendResponse({ ok: true, job: readJob() });
+        } catch (e) {
+          sendResponse({ ok: false, error: e && e.message ? e.message : String(e) });
+        }
+        return false;
       /* Read the postings on a results page (read-only — nothing is clicked). */
       case 'collect-jobs':
         sendResponse(collectJobs());
@@ -1259,6 +1545,7 @@
     stop,
     status,
     captureJob,
+    readJob,
     collectJobs,
     expandJobs,
     pageKind,
@@ -1267,13 +1554,20 @@
     _internal: {
       domOutline,
       collectRoots,
+      clickElement,
       findByText,
+      textMatchScore,
+      isUsableControl,
+      controlLabelFor,
+      insidePageChrome,
+      NEVER_CONTROL_RE,
       ownText,
       labelText,
       queryCandidates,
       visibleDialogs,
       submissionConfirmed,
       detectAlreadyApplied,
+      jobPageEvidence,
     },
   };
 })();
