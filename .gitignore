@@ -33,3 +33,6 @@ Thumbs.db
 tmp/
 **/tmp/
 .cloud-attachments/
+
+# Screenshot taken during a live run
+/screenshot-live-steps.png
