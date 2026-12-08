@@ -129,6 +129,10 @@ test('bestMemoryFor finds similar questions', () => {
   const hit = S.bestMemoryFor('Salary expectations?', memory);
   assert.ok(hit);
   assert.equal(hit.value, 'Open to discussion');
+  // "current salary" and "salary expectations" are two different questions, so
+  // the expectation one must not inherit the current-salary answer.
+  assert.equal(S.bestMemoryFor('What are your salary expectations?',
+    [{ id: 'm9', labelKey: 'what is your current salary', value: '14,000 AED' }]), null);
 });
 
 test('bestMemoryFor does NOT match random keywords from a different question', () => {
@@ -140,11 +144,10 @@ test('bestMemoryFor does NOT match random keywords from a different question', (
   assert.equal(S.bestMemoryFor('What is your current location?', memory), null);
   // Shares only generic prompt verbs, no decisive token.
   assert.equal(S.bestMemoryFor('Describe your ideal team and work style', memory), null);
-  // The right memory still wins on the decisive token.
-  const hit = S.bestMemoryFor('What is your salary expectation for this role?', memory);
-  assert.ok(hit);
-  assert.equal(hit.value, '14,000 AED');
-  // Containment of a real 2+-word phrase still matches.
+  // A different question that merely shares a keyword is not answered: an
+  // expectation is not what the user is paid today.
+  assert.equal(S.bestMemoryFor('What is your salary expectation for this role?', memory), null);
+  // Containment of a real 2+-word phrase still matches its own question.
   const hit2 = S.bestMemoryFor('Please describe your notice period in detail', memory);
   assert.ok(hit2);
   assert.equal(hit2.value, 'One month');
@@ -195,6 +198,34 @@ test('question detection: an auxiliary verb opening is a question without a "?"'
   // A single word is never treated as a sentence question.
   assert.equal(S.isQuestionLabel('Can'), false);
   assert.equal(S.isQuestionLabel('Email address'), false);
+});
+
+/* ---------------- similar questions keep distinct answers ---------------- */
+
+// Site-specific questions — the CV dictionary covers neither, so these are
+// answered from memory alone.
+const memoryRows = [
+  { id: 'm1', labelKey: 'have you worked at salient fidelity before', label: 'Have you worked at Salient Fidelity before?', value: 'Yes' },
+];
+
+test('memory: the same question asked differently gets its remembered answer', () => {
+  const r = classify('Have you previously worked at Salient Fidelity?', '', memoryRows);
+  assert.equal(r.kind, 'memory');
+  assert.equal(r.memoryId, 'm1');
+});
+
+test('memory: a similar question about a different thing does NOT inherit the answer', () => {
+  // One word apart, 0.4 alike — the old similarity rule could answer this with
+  // the other employer's answer; now the user answers it once (widget "Answer").
+  const other = classify('Have you previously worked at Kangaroo Rewards?', '', memoryRows);
+  assert.notEqual(other.kind, 'memory');
+  assert.equal(S.sameQuestionLabel('have you worked at salient fidelity before', 'have you previously worked at kangaroo rewards'), false);
+  assert.equal(S.sameQuestionLabel('have you previously worked at salient fidelity', 'have you worked at salient fidelity before'), true);
+});
+
+test('memory: an AI answer is never seeded from a different question', () => {
+  assert.equal(S.bestMemoryFor('Have you previously worked at Kangaroo Rewards?', memoryRows), null);
+  assert.equal(S.bestMemoryFor('Have you previously worked at Salient Fidelity?', memoryRows).id, 'm1');
 });
 
 test('questionKind routes an answer strategy', () => {

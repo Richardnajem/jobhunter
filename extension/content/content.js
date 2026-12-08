@@ -329,6 +329,11 @@
         if (!row) return Promise.resolve({ learned: 0 });
         return learnField(row).then((n) => ({ learned: n }));
       }
+      case 'teach-one': {
+        const row = findRow(args && args.rowId);
+        if (!row) return Promise.resolve({ filled: 0 });
+        return teachField(row, args && args.value).then((n) => ({ filled: n }));
+      }
       default:
         return Promise.resolve({});
     }
@@ -2131,6 +2136,54 @@
     answerOne(r);
   }
 
+  /*
+   * "Answer" in the widget: the user types the value once.
+   *
+   * It fills the field immediately and is stored against that exact question
+   * (labelKey), so the same question fills itself next time — no model involved.
+   * This is the path for anything the CV cannot know: a site-specific question,
+   * "Province", a board's own wording of a field. The answer is not shared with
+   * a merely similar question (SchemaLib.sameQuestionLabel), so teaching
+   * "Years of experience with Python" never answers the Java one.
+   */
+  async function teachField(r, value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return 0;
+    const label = String(r.label || r.labelKey || '').trim();
+    if (!label) {
+      W.toast('This field has no label — JobHunter cannot remember an answer without one');
+      return 0;
+    }
+    let filled = 0;
+    if (r.el && D.fillElement(r.el, text)) {
+      filledByUs.add(r.el);
+      if (settings && settings.autofill && settings.autofill.highlight) D.highlight(r.el);
+      filled = 1;
+    }
+    await St.saveMemoryEntry({
+      labelKey: S.normalizeText(label),
+      label,
+      value: text,
+      source: 'user',
+    });
+    memory = await St.getMemory();
+    jafLog('ok', `taught "${label.slice(0, 60)}" = "${text.slice(0, 40)}"${filled ? ' (field filled)' : ' (saved, field not writable)'}`);
+    W.toast(filled
+      ? 'Answer saved — this question fills itself next time'
+      : 'Answer saved for this question');
+    scan();
+    return filled;
+  }
+
+  async function handleTeachField(r, value) {
+    if (isChildRow(r)) {
+      const res = await sendActionToPath(r.framePath, 'teach-one', { rowId: r.rowId, value });
+      scan();
+      return (res && res.filled) || 0;
+    }
+    return teachField(r, value);
+  }
+
   async function handleLearnField(r) {
     let n = 0;
     if (isChildRow(r)) {
@@ -2167,6 +2220,7 @@
       onFillField: (r) => handleFillField(r),
       onAiField: (r) => handleAiField(r),
       onLearnField: (r) => handleLearnField(r),
+      onTeachField: (r, value) => handleTeachField(r, value),
     });
   }
 

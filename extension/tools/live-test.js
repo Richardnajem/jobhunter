@@ -26,6 +26,14 @@ const TARGET_URL = process.argv[2] && !process.argv[2].startsWith('--')
   : 'https://contextlabs.bamboohr.com/careers/186?source=aWQ9MjA%3D';
 const DO_FILL = process.argv.includes('--fill');
 const DO_RUN = process.argv.includes('--run');
+// --teach: click the widget's in-place "Answer" on the first row that offers
+// it, type a value, save it, then prove the field was filled and the answer was
+// remembered against that exact question.
+const DO_TEACH = process.argv.includes('--teach');
+const TEACH_VALUE = (() => {
+  const i = process.argv.indexOf('--teach-value');
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : 'Abu Dhabi';
+})();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -107,28 +115,139 @@ async function main() {
 
     console.log('Loading page…');
     await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(TARGET_URL)}`, { method: 'PUT' });
-    const page = await waitForTarget((t) => t.type === 'page' && t.url.includes(new URL(TARGET_URL).host));
-    const pg = await cdpConnect(page.webSocketDebuggerUrl);
-    await pg.send('Runtime.enable');
-    await pg.send('Page.enable');
+    await waitForTarget((t) => t.type === 'page' && t.url.includes(new URL(TARGET_URL).host));
     await sleep(9000); // SPA render + content script + autofill
 
-    // Widget + row summary (top frame)
-    const summary = await evalIn(pg, `(() => {
+    /*
+     * A careers page is usually a shell with the form in a sub-frame, and an
+     * out-of-process iframe is its own CDP "page" target. Picking the first
+     * target that matches the host therefore sometimes inspected the shell
+     * (1 input, no widget) and reported "the widget did not inject" on a page
+     * where it had. Choose the frame that actually holds the form: the one with
+     * the widget if any, otherwise the most inputs.
+     */
+    async function pickFormFrame(host) {
+      // Out-of-process iframes are CDP targets of type 'iframe', and the form
+      // of a hosted careers page is usually in one — include them.
+      const targets = (await getTargets()).filter(
+        (t) => (t.type === 'page' || t.type === 'iframe') && t.webSocketDebuggerUrl &&
+          (t.url.includes(host) || t.url === 'about:blank'),
+      );
+      if (process.env.JAF_LIVE_DEBUG) {
+        console.log('CDP targets:', targets.map((t) => `${t.type} ${t.url.slice(0, 70)}`).join(' | '));
+      }
+      let best = null;
+      for (const target of targets) {
+        const conn = await cdpConnect(target.webSocketDebuggerUrl).catch(() => null);
+        if (!conn) continue;
+        const info = await evalIn(conn, `(() => ({
+          inputs: document.querySelectorAll('input, textarea, select').length,
+          widget: !!document.getElementById('jaf-root'),
+          url: location.href,
+        }))()`).catch(() => null);
+        if (!info) { try { conn.ws.close(); } catch (_) {} continue; }
+        const score = (info.widget ? 1e6 : 0) + info.inputs;
+        if (!best || score > best.score) {
+          if (best) { try { best.conn.ws.close(); } catch (_) {} }
+          best = { conn, score, info };
+        } else {
+          try { conn.ws.close(); } catch (_) {}
+        }
+      }
+      return best;
+    }
+
+    let frame = await pickFormFrame(new URL(TARGET_URL).host);
+    for (let attempt = 0; attempt < 10 && (!frame || frame.info.inputs === 0 || !frame.info.widget); attempt++) {
+      await sleep(1500);
+      const next = await pickFormFrame(new URL(TARGET_URL).host);
+      if (next && (!frame || next.score > frame.score)) {
+        if (frame) { try { frame.conn.ws.close(); } catch (_) {} }
+        frame = next;
+      }
+      if (frame && frame.info.widget) break;
+    }
+    if (!frame) throw new Error('no page frame with a form was found');
+    const pg = frame.conn;
+    console.log(`Form frame:       ${frame.info.url} (${frame.info.inputs} inputs)`);
+    await pg.send('Runtime.enable');
+    await pg.send('Page.enable');
+
+    /*
+     * The widget only mounts once the current step has fillable rows, and a
+     * stepped ATS page (BambooHR renders one section at a time) starts with
+     * almost nothing to fill. So read it twice: here, and again after a run has
+     * walked the steps — the second read is the one that means something.
+     */
+    const widgetSnapshot = () => evalIn(pg, `(() => {
       const root = document.getElementById('jaf-root');
       const rows = root ? Array.from(root.querySelectorAll('.jaf-row')).map((r) => ({
         label: (r.querySelector('.jaf-row-label') || {}).textContent || '',
         badge: (r.querySelector('.jaf-badge') || {}).textContent || '',
       })) : [];
-      return { widget: !!root, rows, rowTexts: rows.map((r) => r.badge + ':' + r.label) };
-    })()`).catch((e) => ({ error: String(e) }));
+      return {
+        widget: !!root,
+        rows,
+        rowTexts: rows.map((r) => r.badge + ':' + r.label),
+        // Rows that offer the in-place "Answer" (teach-once) action.
+        answers: root ? root.querySelectorAll('.jaf-mini.answer').length : 0,
+      };
+    })()`).catch((e) => ({ error: String(e), widget: false, rows: [] }));
 
-    console.log(`\nWidget injected:  ${summary.widget ? '✅' : '❌'}`);
-    console.log(`Rows listed:      ${summary.rows ? summary.rows.length : 0}`);
-    if (summary.rowTexts && summary.rowTexts.length) {
-      console.log('\nDetected fields (badge: label):');
-      for (const t of summary.rowTexts.slice(0, 40)) console.log('   • ' + t);
-    }
+    let summary = await widgetSnapshot();
+
+    const printSummary = (snap, when) => {
+      console.log(`\nWidget (${when}): ${snap.widget ? '✅ mounted' : '— not mounted yet'}`);
+      if (snap.rows && snap.rows.length) {
+        console.log(`Rows listed:      ${snap.rows.length}`);
+        console.log(`Answer actions:   ${snap.answers || 0}`);
+        console.log('Detected fields (badge: label):');
+        for (const t of snap.rowTexts.slice(0, 40)) console.log('   • ' + t);
+      }
+    };
+    if (!DO_RUN) printSummary(summary, 'before any run');
+
+    // Defined here, called before a run only when there is no run to wait for —
+    // a stepped form has no rows until autopilot walks its steps.
+    const runTeach = async () => {
+      console.log(`\n✏️  Teaching a row in place with "${TEACH_VALUE}"…`);
+      const taught = await evalIn(pg, `(async () => {
+        const root = document.getElementById('jaf-root');
+        if (!root) return { ok: false, error: 'no widget' };
+        const row = Array.from(root.querySelectorAll('.jaf-row')).find((r) => {
+          const btn = r.querySelector('.jaf-mini.answer');
+          const label = r.querySelector('.jaf-row-label');
+          return btn && label && label.textContent && !r.querySelector('.jaf-teach-input');
+        });
+        if (!row) return { ok: false, error: 'no row offers Answer' };
+        const label = row.querySelector('.jaf-row-label').textContent;
+        row.querySelector('.jaf-mini.answer').click();
+        await new Promise((r) => setTimeout(r, 200));
+        const input = row.querySelector('.jaf-teach-input');
+        if (!input) return { ok: false, label, error: 'Answer did not open an input' };
+        input.value = ${JSON.stringify(TEACH_VALUE)};
+        const save = Array.from(row.querySelectorAll('.jaf-mini.answer')).find((b) => b.textContent === 'Save');
+        if (!save) return { ok: false, label, error: 'no Save button' };
+        save.click();
+        await new Promise((r) => setTimeout(r, 900));
+        return { ok: true, label };
+      })()`).catch((e) => ({ ok: false, error: String(e) }));
+
+      console.log(`   row:   ${taught.label || '-'}`);
+      console.log(`   saved: ${taught.ok ? '✅' : '❌ ' + (taught.error || '')}`);
+
+      // Did the answer reach the field, and was it remembered for that question?
+      const filledWith = await evalIn(pg, `(() => Array.from(document.querySelectorAll('input, textarea'))
+        .filter((el) => String(el.value || '').trim() === ${JSON.stringify(TEACH_VALUE)})
+        .map((el) => (el.name || el.id || el.tagName).slice(0, 40)))()`).catch(() => []);
+      const mem = await evalIn(swConn, `chrome.storage.local.get('memory').then((r) => (r.memory || []).map((m) => ({ label: m.label, key: m.labelKey, value: m.value, source: m.source })))`).catch(() => []);
+      const match = (mem || []).filter((m) => String(m.value) === TEACH_VALUE);
+      console.log(`   memory: ${match.length ? '✅ stored — ' + match.map((m) => `"${m.label}" = "${m.value}" (${m.source})`).join(', ') : '❌ not stored'}`);
+      const afterTeach = await widgetSnapshot();
+      printSummary(afterTeach, 'after teaching');
+      console.log(`   field:  ${filledWith && filledWith.length ? '✅ filled — ' + filledWith.join(', ') : '❌ no field holds that value'}`);
+    };
+    if (DO_TEACH && !DO_RUN) await runTeach();
 
     // Field state in the top document + same-origin iframes via the widget's own bridge
     const PROBE = `(async () => {
@@ -203,6 +322,12 @@ async function main() {
         }
       }
       global.__liveRecord = r;
+
+      // After the steps have run the page has real fields, so this is the
+      // snapshot that proves the widget: it either mounted or it did not.
+      summary = await widgetSnapshot();
+      printSummary(summary, 'after the run');
+      if (DO_TEACH) await runTeach();
     }
 
     // Extension's own explanation of what it did / skipped
@@ -223,8 +348,22 @@ async function main() {
     console.log(`\n📸 Screenshot: ${path.relative(ROOT, shotPath)}`);
 
     try { pg.ws.close(); } catch (_) {}
-    console.log(`\n${summary.widget ? '✅ LIVE-SITE SMOKE TEST DONE' : '❌ widget did not inject on this site'}`);
-    process.exit(summary.widget ? 0 : 1);
+    /*
+     * Passing means the page was actually worked: the widget rendered, or fields
+     * were filled. A run that stops at the review screen is a success — that is
+     * the designed end of fill-and-step, not a failure.
+     */
+    const worked = summary.widget || (probe && probe.filled > 0);
+    const reviewed = Boolean(global.__liveRecord && global.__liveRecord.awaitingUser);
+    const passed = worked && (!DO_RUN || (global.__liveRecord && global.__liveRecord.ok !== false));
+    if (!summary.widget) {
+      console.log(worked
+        ? '\nℹ  widget not found in the form frame (fields still detected and filled)'
+        : '\nℹ  widget did not inject on this site');
+    }
+    if (reviewed) console.log('ℹ  the run stopped at the review screen by design (nothing was submitted)');
+    console.log(`\n${passed ? '✅ LIVE-SITE SMOKE TEST DONE' : '❌ the page was not worked by the extension'}`);
+    process.exit(passed ? 0 : 1);
   } finally {
     chrome.kill();
     await sleep(2000);

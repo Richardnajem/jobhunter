@@ -89,6 +89,50 @@
     return roots;
   }
 
+  /*
+   * Bot traps (\"honeypot\" fields).
+   *
+   * A form can carry a control no human is meant to touch: \"Please leave this
+   * field blank\", or a text input hidden off-screen with a name like
+   * `nickname_hp…`. Whoever fills it is treated as a bot and the application is
+   * silently thrown away by the site's spam filter. Nothing here may collect,
+   * fill, learn or offer an answer for such a control — that includes the
+   * widget's Answer button, which is why this is checked at collection time.
+   */
+  const HONEYPOT_TEXT_RE = /leave (this|it|the)?\s*(field|box|input)?\s*(blank|empty)|do not (fill|enter|complete|write)|keep (this|it) (empty|blank)|for (bots|robots|automation) only|honeypot|bot.?trap/i;
+  // Names/ids an anti-bot plugin uses: nickname_hp<random>, hp_field, botcheck…
+  const HONEYPOT_NAME_RE = /(^|[^a-z])(honeypot|hp|bot|antispam|antibot|nickname_hp|hpc)([^a-z]|$)|nickname_hp|honeypot/i;
+
+  function isHoneypot(el) {
+    if (!el || !el.tagName) return false;
+    try {
+      const attrs = [
+        el.id, el.name, el.className,
+        el.getAttribute && el.getAttribute('placeholder'),
+        el.getAttribute && el.getAttribute('aria-label'),
+        el.getAttribute && el.getAttribute('title'),
+        el.getAttribute && el.getAttribute('data-testid'),
+      ].filter((v) => typeof v === 'string' && v).join(' ');
+      if (attrs && HONEYPOT_TEXT_RE.test(attrs)) return true;
+      if (attrs && HONEYPOT_NAME_RE.test(attrs)) return true;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+      // Hidden from humans but still in the form.
+      const doc = el.ownerDocument;
+      const view = doc && doc.defaultView;
+      const style = view && view.getComputedStyle ? view.getComputedStyle(el) : null;
+      if (style) {
+        if (style.display === 'none' || style.visibility === 'hidden') return true;
+        if (parseFloat(style.opacity) === 0) return true;
+      }
+      if (el.getAttribute && el.getAttribute('tabindex') === '-1' && el.getBoundingClientRect) {
+        const r = el.getBoundingClientRect();
+        // Off-screen or collapsed wrappers are the other common trap shape.
+        if (r && (r.right < 0 || r.bottom < 0)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function collectCandidates(doc) {
     const out = [];
     const seen = new Set();
@@ -119,6 +163,9 @@
       for (const el of nodes) {
         if (seen.has(el)) continue;
         if (isCaptchaField(el)) continue;
+        /* Never touch a bot trap (see isHoneypot): filling one tells the
+         * employer's spam filter the application was automated. */
+        if (isHoneypot(el)) continue;
         const tag = el.tagName;
         if (tag === 'INPUT') {
           const type = (el.type || 'text').toLowerCase();
@@ -1450,6 +1497,10 @@
       return false;
     };
 
+    // Declared out here on purpose: the result is returned after the finally
+    // block, and a `const` inside the try made that return a ReferenceError
+    // ("filledOk is not defined") — every date fill threw instead of filling.
+    let filledOk = false;
     setFilling(true);
     try {
       let applied = false;
@@ -1466,7 +1517,7 @@
          * "a date was attempted" is not "a date was filled". */
         setNativeValue(el, candidates[0]);
       }
-      const filledOk = applied;
+      filledOk = applied;
       // Close any calendar popup that opened, and blur like a real user.
       setTimeout(() => {
         try {
@@ -2485,5 +2536,6 @@
     fillResumeUpload,
     getResumeFile,
     isCaptchaCheckbox,
+    isHoneypot,
   };
 })();

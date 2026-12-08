@@ -42,6 +42,41 @@
     return overlap / (ta.length + tb.length - overlap);
   }
 
+  /*
+   * Are two labels the same question?
+   *
+   * Plain similarity is not enough: "years of experience with python" and
+   * "years of experience with java" score 0.6 alike, so one remembered answer
+   * used to be handed to the other question. A remembered answer is only reused
+   * when nothing that identifies the question changed — the wording that carries
+   * no meaning ("what", "your", "do", "please") is ignored, every other word
+   * is a distinguishing one. When a label names something the remembered one
+   * does not, they are different questions and the user answers it once (the
+   * widget's Answer button) instead of inheriting the wrong value.
+   */
+  const FILLER_TOKENS = new Set([
+    'a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'by', 'from', 'with', 'and', 'or',
+    'is', 'are', 'was', 'were', 'be', 'been', 'am', 'do', 'does', 'did', 'have', 'has', 'had',
+    'you', 'your', 'yours', 'we', 'our', 'i', 'my', 'me', 'it', 'its', 'this', 'that', 'these',
+    'those', 'what', 'which', 'who', 'whom', 'how', 'many', 'much', 'please', 'kindly', 'state',
+    'provide', 'enter', 'select', 'choose', 'if', 'any', 'all', 'as', 'per', 'about', 'so',
+    'previously', 'before', 'ever', 'already', 'again', 'currently', 'still',
+    'detail', 'details', 'briefly', 'short', 'full', 'exact',
+  ]);
+
+  function distinctiveTokens(text) {
+    return new Set(tokens(text).filter((t) => !FILLER_TOKENS.has(t)));
+  }
+
+  /** True when both labels ask for the same thing, wording aside. */
+  function sameQuestionLabel(a, b) {
+    const da = distinctiveTokens(a);
+    const db = distinctiveTokens(b);
+    if (da.size !== db.size) return false;
+    for (const t of da) if (!db.has(t)) return false;
+    return true;
+  }
+
   /* ------------------------------ schema ------------------------------ */
 
   /**
@@ -69,7 +104,10 @@
     { key: 'currentEmployer', label: 'Current employer', keywords: ['current employer', 'current company', 'present employer', 'employer name', 'company name'] },
     { key: 'currentTitle', label: 'Current job title', keywords: ['current title', 'current position', 'current job title', 'present position', 'job title'] },
     { key: 'desiredTitle', label: 'Desired role', keywords: ['desired title', 'desired position', 'position applying for', 'role applying for', 'desired job title', 'applying for'] },
-    { key: 'salaryExpectation', label: 'Salary expectation', keywords: ['salary expectation', 'expected salary', 'desired salary', 'desired compensation', 'salary requirements', 'compensation expectation', 'annual salary', 'salary'] },
+    // "Desired Pay" is BambooHR's label for the same question; without these
+    // forms the field was left blank with no model running, even though the CV
+    // holds the answer.
+    { key: 'salaryExpectation', label: 'Salary expectation', keywords: ['salary expectation', 'expected salary', 'desired salary', 'desired pay', 'expected pay', 'pay expectation', 'desired rate', 'expected rate', 'desired compensation', 'salary requirements', 'compensation expectation', 'annual salary', 'salary'] },
     { key: 'currentSalary', label: 'Current salary', keywords: ['current salary', 'current compensation', 'current pay', 'salary history', 'present salary', 'last drawn salary', 'last salary', 'monthly salary', 'current ctc', 'current package'] },
     { key: 'noticePeriod', label: 'Notice period', keywords: ['notice period', 'notice required'] },
     { key: 'startDate', label: 'Start date / availability', keywords: ['start date', 'available date', 'date available', 'availability date', 'available from', 'earliest start', 'when can you start', 'start working', 'available to start'] },
@@ -276,7 +314,10 @@
     if (Array.isArray(memory) && memory.length) {
       let memBest = null;
       for (const m of memory) {
-        const s = labelSimilarity(n, m.labelKey || m.label || '');
+        const memLabel = m.labelKey || m.label || '';
+        // A similar question is not the same question (see sameQuestionLabel).
+        if (!sameQuestionLabel(n, memLabel)) continue;
+        const s = labelSimilarity(n, memLabel);
         if (s >= 0.5 && (!memBest || s > memBest.score)) {
           memBest = { kind: 'memory', memoryId: m.id, memoryLabel: m.label, score: s };
         }
@@ -346,6 +387,9 @@
     for (const m of memory) {
       const mk = normalizeText(m.labelKey || m.label || '');
       if (!mk) continue;
+      // Same rule as the field matcher: a merely similar question is not the
+      // same question, so its answer is never offered as context either.
+      if (!sameQuestionLabel(nl, mk)) continue;
       let score = 0;
       if (mk === nl) {
         score = 1;
@@ -383,6 +427,8 @@
     normalizeText,
     tokens,
     labelSimilarity,
+    distinctiveTokens,
+    sameQuestionLabel,
     isSensitiveLabel,
     isQuestionLabel,
     questionKind,

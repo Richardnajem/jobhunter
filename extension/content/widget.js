@@ -264,6 +264,53 @@
           ai.addEventListener('click', () => handlers.onAiField && handlers.onAiField(r));
           acts.appendChild(ai);
         }
+        /*
+         * "Answer" — the no-model path. A field the CV and the memory cannot
+         * answer (a site-specific question, "Province", a board's own "Desired
+         * Pay") is answered once, here: the value fills the field and is stored
+         * against that exact question, so it fills itself next time. Only rows
+         * with no value and a single control get it — a resume upload, a consent
+         * box, a search box and a radio/checkbox group need a different kind of
+         * answer, not a text box.
+         */
+        const canAnswer = r.el && !r.profileValue && !r.memoryValue &&
+          !r.sensitive && ['resume', 'consent', 'checkbox-consent', 'search'].indexOf(r.kind) === -1;
+        if (canAnswer) {
+          const ans = el('button', 'mini answer', 'Answer');
+          ans.type = 'button';
+          ans.title = 'Type the answer once \u2014 it fills this field and is remembered for this question';
+          ans.addEventListener('click', () => {
+            if (typeof handlers.onTeachField !== 'function') return;
+            acts.innerHTML = '';
+            const input = document.createElement('input');
+            input.className = 'jaf-teach-input';
+            input.type = 'text';
+            input.placeholder = 'Your answer';
+            input.setAttribute('aria-label', 'Answer for ' + (r.label || 'this field'));
+            const save = el('button', 'mini answer', 'Save');
+            save.type = 'button';
+            const cancel = el('button', 'mini', '\u2715');
+            cancel.type = 'button';
+            cancel.title = 'Cancel';
+            const submit = () => {
+              const value = String(input.value || '').trim();
+              if (!value) { input.focus(); return; }
+              handlers.onTeachField(r, value);
+              render();
+            };
+            save.addEventListener('click', submit);
+            cancel.addEventListener('click', () => render());
+            input.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') { e.preventDefault(); submit(); }
+              if (e.key === 'Escape') { e.preventDefault(); render(); }
+            });
+            acts.appendChild(input);
+            acts.appendChild(save);
+            acts.appendChild(cancel);
+            input.focus();
+          });
+          acts.appendChild(ans);
+        }
         if (r.kind !== 'resume' && r.kind !== 'consent' && r.kind !== 'checkbox-consent') {
           const learn = el('button', 'mini learn', 'Learn');
           learn.title = 'Save this field\u2019s current value to memory';

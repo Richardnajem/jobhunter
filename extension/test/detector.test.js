@@ -200,6 +200,51 @@ test('formatDateForField renders placeholder masks (Oracle mm/dd/yy)', () => {
   assert.equal(typeof D.fillDateElement, 'function');
 });
 
+test('fillDateElement reports whether the date stuck (regression: filledOk was block-scoped)', () => {
+  // The result is returned after the finally block. A `const` declared inside
+  // the try made that return throw "filledOk is not defined", so every date
+  // field (a masked Oracle HCM input, an ATS "Date available") failed to fill
+  // even though the value had been typed. Stub just enough of the DOM for the
+  // function to run outside a browser.
+  const saved = { input: globalThis.HTMLInputElement, html: globalThis.HTMLElement };
+  globalThis.HTMLInputElement = { prototype: {} };
+  globalThis.HTMLElement = { prototype: {} };
+  const el = {
+    tagName: 'INPUT',
+    type: 'text',
+    value: '',
+    validity: { badInput: false },
+    focus() {}, blur() {}, dispatchEvent() {},
+    getAttribute(name) { return name === 'placeholder' ? 'yyyy-mm-dd' : null; },
+    getRootNode() { return null; },
+  };
+  try {
+    const filled = D.fillDateElement(el, '2026-03-04', 'yyyy-mm-dd');
+    assert.equal(filled, true, 'a date that the field accepted must report true');
+    assert.equal(el.value, '2026-03-04');
+  } finally {
+    if (saved.input === undefined) delete globalThis.HTMLInputElement;
+    else globalThis.HTMLInputElement = saved.input;
+    if (saved.html === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = saved.html;
+  }
+});
+
+test('honeypot / bot-trap fields are recognised and never collected', () => {
+  const mk = (attrs) => Object.assign({
+    tagName: 'INPUT', type: 'text',
+    getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+  }, attrs);
+  // "Please leave this field blank" — the classic trap, and the name an
+  // anti-bot plugin uses. Filling either gets the application discarded.
+  assert.equal(D.isHoneypot(mk({ 'aria-label': 'Please leave this field blank' })), true);
+  assert.equal(D.isHoneypot(mk({ placeholder: 'Leave this field empty' })), true);
+  assert.equal(D.isHoneypot(mk({ id: 'nickname_hpcsaf', name: 'nickname_hpcsaf' })), true);
+  assert.equal(D.isHoneypot(mk({ 'aria-hidden': 'true' })), true);
+  // A real question is not a honeypot.
+  assert.equal(D.isHoneypot(mk({ id: 'province', name: 'state.value', placeholder: 'Province' })), false);
+});
+
 test('date field detection helpers exist', () => {
   assert.equal(typeof D.collectCheckboxGroups, 'function');
   assert.equal(typeof D.planCheckboxPicks, 'function');

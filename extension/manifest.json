@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JobHunter — CV Autofill, AI Answers & Auto-Apply",
   "short_name": "JobHunter",
-  "version": "2.2.2",
+  "version": "2.2.5",
   "description": "Fills any job application from your saved CV, answers questions with local AI (LM Studio — Hermes for text, a vision model for screenshots), steps through multi-step forms on LinkedIn, Indeed, Bayt, Greenhouse, Workday and any other board, and learns from its own mistakes. 100% private.",
   "permissions": [
     "storage",
