@@ -2017,7 +2017,11 @@ async function probeTabFields(tabId) {
   const injection = await ensureContentInTab(tabId);
   if (!injection.ok) return { ok: false, error: injection.error };
   try {
-    const res = await extApi.tabs.sendMessage(tabId, { type: 'probe-fields' });
+    /* frameId 0 = the page itself. Without it the message also reaches every
+     * iframe on the page (reCAPTCHA, analytics, a payment widget), and whichever
+     * frame answers first becomes the report — a live Greenhouse form with 12
+     * inputs came back as "0 rows" because a reCAPTCHA frame replied. */
+    const res = await extApi.tabs.sendMessage(tabId, { type: 'probe-fields' }, { frameId: 0 });
     return Object.assign({ ok: true, tabId, url: tab.url, title: String(tab.title || '') }, res || {});
   } catch (e) {
     return { ok: false, error: (e && e.message) || String(e) };

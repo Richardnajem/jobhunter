@@ -18,6 +18,9 @@ function makeChromeMock() {
 
 beforeEach(() => {
   globalThis.chrome = makeChromeMock();
+  // The answer memory keys questions through SchemaLib.questionKey (numbering
+  // stripped), so the schema is loaded exactly as it is in the browser.
+  require('../lib/schema.js');
   // storage.js resolves the API lazily, but the module is cached — force re-eval
   delete require.cache[require.resolve('../lib/storage.js')];
   require('../lib/storage.js');
@@ -68,6 +71,14 @@ test('memory: one question keeps one answer, older answers are kept as history',
   assert.equal(mem[0].value, '120k');
   assert.deepEqual(mem[0].previousValues, ['100k']);
   assert.equal(mem[0].count, 2);
+});
+
+test('memory: a numbered question is one question, not two', async () => {
+  const lib = St();
+  await lib.saveMemoryEntry({ labelKey: 'notice period', label: 'Notice period', value: '1 month' });
+  await lib.saveMemoryEntry({ labelKey: '2 notice period', label: '2. Notice period', value: '1 month' });
+  const mem = await lib.getMemory();
+  assert.equal(mem.length, 1, mem.map((m) => m.labelKey));
 });
 
 test('memory: the same label with different punctuation is still one question', async () => {
@@ -273,6 +284,18 @@ test('tab runs: a different tab is a new row', async () => {
   await lib.appendTabRun({ tabId: 1, url: 'https://a.example.com', ok: true });
   await lib.appendTabRun({ tabId: 2, url: 'https://b.example.com', ok: true });
   assert.equal((await lib.getTabRuns()).length, 2);
+});
+
+test('tab runs: the run records which model and build produced it', async () => {
+  const lib = St();
+  await lib.setSettings({ llm: { provider: 'openai', model: 'hermes-test', visionModel: 'vision-test', temperature: 0.2, maxTokens: 700, enabled: true } });
+  await lib.appendTabRun({ tabId: 21, url: 'https://jobs.example.com/apply', ok: true });
+  const [run] = await lib.getTabRuns();
+  assert.equal(run.llm.model, 'hermes-test');
+  assert.equal(run.llm.visionModel, 'vision-test');
+  assert.equal(run.llm.temperature, 0.2);
+  assert.equal(run.llm.maxTokens, 700);
+  assert.equal(run.llm.enabled, true);
 });
 
 test('autofill.enabled defaults to true and persists', async () => {

@@ -133,6 +133,85 @@
     return false;
   }
 
+  /*
+   * A design-system picker's proxy input.
+   *
+   * Greenhouse's new job-boards (and every react-select form) renders the real
+   * picker as `<input class="select__input" id="country">` and, beside it, a
+   * bare `<input class="remix-css-…-requiredInput">` that carries no id, name,
+   * label or value and exists only so the native form validation has something
+   * to fail on. Collecting it made the widget list the same question twice
+   * ("Country", "Location (City)") and let a fill type into the proxy, which the
+   * picker never reads — so the field still looked empty afterwards. The picker
+   * row is the real one; the proxy is skipped.
+   *
+   * Deliberately narrow: it must be a text input with nothing that identifies it
+   * (no id, name, placeholder, aria-label/labelledby, autocomplete) sitting in a
+   * wrapper that also holds a picker control. Any label at all and it is a real
+   * field.
+   */
+  function isPickerProxy(el) {
+    if (!el || el.tagName !== 'INPUT') return false;
+    const type = String(el.type || 'text').toLowerCase();
+    if (type !== 'text') return false;
+    if (el.id || el.name || el.disabled || el.readOnly) return false;
+    for (const attr of ['placeholder', 'aria-label', 'aria-labelledby', 'autocomplete', 'title', 'data-qa', 'data-testid']) {
+      if (el.getAttribute && el.getAttribute(attr)) return false;
+    }
+    const parent = el.parentElement;
+    if (!parent || !parent.querySelector) return false;
+    const picker = parent.querySelector(
+      '[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], .select__input, .select__control, [class*="select__control" i]'
+    );
+    return !!(picker && picker !== el);
+  }
+
+  /*
+   * Is this <select> still sitting on its "choose one" option?
+   *
+   * "-- Select --", "[ Choose ]", "Please select an option…" and the value
+   * `-1` are placeholders, not answers. Both the fill and the learning path
+   * need this: a field the user only clicked (never changed) fires `focusout`,
+   * and saving `-1` as the remembered answer replaced the real one.
+   */
+  const SELECT_PLACEHOLDER_RE = /^[-\[\s.]*(please select|please choose|select|choose|select an option|choose an option|none|n a|na|not selected|pick|make a selection)[-\]\s.…]*$/i;
+  function isPlaceholderSelect(el) {
+    if (!el || el.tagName !== 'SELECT' || el.selectedIndex == null || el.selectedIndex < 0) return false;
+    const opt = el.options && el.options[el.selectedIndex];
+    if (!opt) return false;
+    const txt = String(opt.textContent || opt.text || '').trim();
+    if (SELECT_PLACEHOLDER_RE.test(txt)) return true;
+    /* A lone option whose value is -1 / '' is the placeholder even when the
+     * markup words it differently. */
+    const val = String(opt.value == null ? '' : opt.value).trim();
+    return (val === '' || val === '-1') && el.options.length <= 2 && !txt;
+  }
+
+  /*
+   * The site's own language / locale switcher is not an application question.
+   *
+   * A live Greenhouse form carries "Select language" with the value `ar_AE`, and
+   * the learn pass stored it as the user's answer (one of four rows it saved,
+   * three of them junk). The label must read as a language switcher AND the value
+   * must look like a locale code, so a real question such as "Preferred
+   * language" with the answer "Arabic" is untouched.
+   */
+  const LANGUAGE_LABEL_RE = /^(please\s+)?(select|choose|change)\s+(a\s+|your\s+)?(site\s+|page\s+|display\s+)?(language|locale|lang)\b|^(site\s+|page\s+|display\s+)?(language|locale)\s+(selector|switcher)$/i;
+  const LOCALE_VALUE_RE = /^[a-z]{2}([_-][a-z]{2})?$/i;
+  function isLocaleSelector(el, label) {
+    if (!el) return false;
+    const text = String(label || '').trim();
+    if (!text || !LANGUAGE_LABEL_RE.test(text)) return false;
+    let val = '';
+    if (el.tagName === 'SELECT' && el.options && el.selectedIndex >= 0) {
+      const opt = el.options[el.selectedIndex];
+      val = String((opt && opt.value) || '');
+    } else {
+      val = String(el.value == null ? '' : el.value);
+    }
+    return LOCALE_VALUE_RE.test(val.trim());
+  }
+
   function collectCandidates(doc) {
     const out = [];
     const seen = new Set();
@@ -190,6 +269,9 @@
             const baseId = el.id.slice(0, -'-ts-control'.length);
             if (scope.querySelector('#' + CSS.escape(baseId))) continue;
           }
+          /* A design-system picker also renders a bare proxy input — one row
+           * per question, not two. */
+          if (isPickerProxy(el)) continue;
           // Note: Do not skip readOnly input if it is a custom combobox or select trigger
           const isPicker = el.getAttribute('role') === 'combobox' ||
             el.getAttribute('aria-haspopup') === 'listbox' ||
@@ -1237,6 +1319,15 @@
       if (type === 'search') return true;
       if (String(el.getAttribute('role') || '').toLowerCase() === 'searchbox') return true;
       if (el.closest && el.closest('form[role="search"], [role="search"], search')) return true;
+      /*
+       * A places/address autocomplete is not the site's search, even when its
+       * name ends in `[query]`. Teamtailor's address box is
+       * `candidate[location][query]` with autocomplete="street-address", and
+       * the word "query" in that name made it a `search` row — so the CV's
+       * address was never typed there.
+       */
+      const auto = String(el.getAttribute('autocomplete') || '').toLowerCase();
+      if (/^(street-address|address-line|postal-code|country|organization|name$|email$|tel)/.test(auto)) return false;
       const attrs = [
         el.getAttribute('name'),
         el.getAttribute('id'),
@@ -1709,7 +1800,7 @@
     return el.getAttribute('role') === 'combobox' ||
       el.getAttribute('aria-haspopup') === 'listbox' ||
       el.getAttribute('aria-haspopup') === 'true' ||
-      /b-select|b-dropdown|select__control|css-.*-control|dropdown-toggle/i.test(cls) ||
+      /b-select|b-dropdown|select__control|select__input|select__value-container|css-.*-control|dropdown-toggle/i.test(cls) ||
       (el.tagName !== 'INPUT' && /select|combo|picker|dropdown/i.test(cls + ' ' + (el.id || ''))) ||
       (el.readOnly && el.tagName === 'INPUT' && /select|combo|picker|dropdown/i.test(cls + (el.id || '')));
   }
@@ -1829,6 +1920,62 @@
     return out;
   }
 
+  /* react-select writes the chosen label into `.select__single-value` and
+   * CLEARS its search input after a pick, so the input's value is no proof. */
+  const CHOSEN_VALUE_SELECTORS = [
+    '.select__single-value',
+    '[class*="single-value" i]',
+    '[class*="singlevalue" i]',
+    '[class*="singleValue"]',
+    '.ts-control .item',
+    '.select2-selection__rendered',
+  ];
+
+  function cleanText(node) {
+    return String((node && node.textContent) || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /**
+   * The element a design-system picker opens from. react-select's wrapper is
+   * `.select__control` — note the underscores, so a `-control` pattern missed
+   * it entirely — and emotion renders `css-xxxxx-control`.
+   */
+  function pickerControl(el) {
+    if (!el || !el.closest) return null;
+    let ctl = null;
+    try { ctl = el.closest('.select__control, [class*="__control" i], [class*="-control" i], [class*="control" i][class*="select" i]'); } catch (_) { ctl = null; }
+    if (ctl && ctl !== el) return ctl;
+    const parent = el.parentElement;
+    if (parent && parent !== el && parent.tagName !== 'BODY') return parent;
+    return null;
+  }
+
+  /**
+   * The value the picker has COMMITTED — never the query we typed into its
+   * search box. Reading `input.value` on a react-select reports "empty" right
+   * after a successful pick, because the component clears that box and renders
+   * the choice in `.select__single-value`.
+   */
+  function pickerChosenText(el) {
+    if (!el) return '';
+    if (el.tagName === 'SELECT') {
+      const o = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+      return o ? String(o.textContent || '').trim() : '';
+    }
+    const scope = pickerControl(el) || el;
+    for (const sel of CHOSEN_VALUE_SELECTORS) {
+      let node = null;
+      try { node = scope.querySelector ? scope.querySelector(sel) : null; } catch (_) { continue; }
+      if (!node) continue;
+      const visible = node.offsetParent !== null || (node.getClientRects && node.getClientRects().length > 0);
+      if (!visible) continue;
+      const t = cleanText(node);
+      if (t) return t;
+    }
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return '';
+    return cleanText(el);
+  }
+
   /**
    * What the control currently SHOWS (not what a hidden input holds). This is
    * the only trustworthy success signal for a custom select.
@@ -1848,7 +1995,11 @@
         return String(linked.options[linked.selectedIndex].textContent || '').trim();
       }
     } catch (_) {}
-    if (el.tagName === 'INPUT') return String(el.value || '').trim();
+    if (el.tagName === 'INPUT') {
+      const typed = String(el.value || '').trim();
+      if (typed) return typed;
+      return pickerChosenText(el);
+    }
     const active = el.getAttribute && el.getAttribute('aria-activedescendant');
     if (active) {
       const root = ownRoot(el);
@@ -1882,6 +2033,61 @@
     try { node.click(); } catch (_) {}
   }
 
+  /** Fire the start of a full, primary-button mouse sequence on a node. */
+  function mouseSequence(node) {
+    try {
+      node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+    } catch (_) {}
+    try {
+      node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, buttons: 1 }));
+    } catch (_) {}
+  }
+
+  /**
+   * Open a design-system picker from its control, the way a real click does.
+   * react-select opens its menu from a mousedown on `.select__control` and
+   * IGNORES one whose target is the inner <input> (`event.target.tagName ===
+   * 'INPUT'` returns early). Dispatching only on the input is why the live
+   * Greenhouse "Country" picker never opened while it showed a known value.
+   */
+  function openPickerControl(control, el) {
+    if (!control) return;
+    mouseSequence(control);
+    if (el && el !== control) {
+      mouseSequence(el);
+      /* An ARIA combobox on a div/button opens on `click`, not on the
+       * mousedown a react-select listens for. An <input> is never clicked:
+       * react-select ignores that and it would only move the caret. */
+      if (el.tagName !== 'INPUT') {
+        try { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 })); } catch (_) {}
+        try { el.click(); } catch (_) {}
+      }
+    }
+    try {
+      control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+    } catch (_) {}
+  }
+
+  /** Second way in: the dropdown arrow, or ArrowDown on the focused input. */
+  function openPickerAlt(el, input, control) {
+    let ind = null;
+    try { ind = (control || el).querySelector('[class*="indicator" i], [class*="arrow" i]'); } catch (_) { ind = null; }
+    if (ind) {
+      mouseSequence(ind);
+      try { ind.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 })); } catch (_) {}
+    }
+    if (input) {
+      try { input.focus(); } catch (_) {}
+      try {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, which: 40, bubbles: true }));
+      } catch (_) {}
+    }
+    if (!ind && control) {
+      mouseSequence(control);
+      try { control.click(); } catch (_) {}
+    }
+  }
+
   /**
    * Async, verified fill for a custom combobox. Returns true only when the
    * control displays the value afterwards.
@@ -1896,34 +2102,69 @@
       /* A typeahead needs the text BEFORE the list can have the option: the
        * word you type is the query the server filters on. */
       const input = el.tagName === 'INPUT' ? el : el.querySelector('input:not([type="hidden"])');
-      if (input && !input.readOnly && !input.disabled) typeInto(input, v);
+      const control = pickerControl(el);
 
-      try { el.focus(); } catch (_) {}
-      try {
-        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        el.click();
-      } catch (_) {}
-
-      /* Wait for the list. It may be a portal rendered a frame later, or a
+      /* Wait for the menu. It may be a portal rendered a frame later, or a
        * fetch that takes a few hundred milliseconds. */
-      const deadline = Date.now() + PICKER_WAIT_MS;
-      let options = [];
-      while (Date.now() < deadline) {
-        options = visibleOptions();
-        if (options.length) break;
-        await sleep(70);
-      }
-      if (!options.length) return false;
+      const waitForOptions = async (ms) => {
+        const deadline = Date.now() + ms;
+        for (;;) {
+          const found = visibleOptions();
+          if (found.length) return found;
+          if (Date.now() >= deadline) return [];
+          await sleep(70);
+        }
+      };
 
-      const match = options.find((o) => matchesOption(o.text, v));
+      /* Step 1 — open it from the control, which is where react-select, MUI,
+       * Radix and the ARIA pickers all listen. */
+      let options = [];
+      if (control) {
+        openPickerControl(control, el);
+      } else {
+        mouseSequence(el);
+        try { el.click(); } catch (_) {}
+      }
+      options = await waitForOptions(800);
+
+      /* "No options" is a notice, not a choice. */
+      const matchIn = (list) => list.find((o) => matchesOption(o.text, v) && !/^no (options|results|matches)/i.test(o.text));
+      let match = matchIn(options);
+
+      /* Step 2 — an async typeahead (Greenhouse "Location") loads its list only
+       * after a query is typed; typing also filters a long country list. */
+      let typed = '';
+      if (!match && input && !input.readOnly && !input.disabled) {
+        typeInto(input, v);
+        typed = String(input.value || '');
+        options = await waitForOptions(PICKER_WAIT_MS);
+        match = matchIn(options);
+      }
+
+      /* Step 3 — last resort: the dropdown arrow, or ArrowDown, because a
+       * react-select that is already focused opens only from those. */
+      if (!match) {
+        openPickerAlt(el, input, control);
+        options = await waitForOptions(900);
+        match = matchIn(options);
+      }
       if (!match) return false;
 
       clickOption(match.el);
 
-      /* Read it back. The menu closing is not proof; the control's text is. */
-      for (let i = 0; i < 14; i++) {
+      /*
+       * Read it back. The menu closing is not proof; the control's committed
+       * value is. For a react-select that is `.select__single-value` — its
+       * search input is cleared by the pick, so `input.value` alone always
+       * said "empty" and a successful pick was logged as a miss.
+       */
+      for (let i = 0; i < 18; i++) {
         await sleep(60);
-        if (matchesOption(comboboxText(el), v)) return true;
+        if (matchesOption(pickerChosenText(el), v)) return true;
+        /* A plain typeahead keeps the answer in its own input. Accept that
+         * only when the text is not just the query we typed ourselves. */
+        const inInput = String((el.tagName === 'INPUT' ? el.value : (input && input.value)) || '').trim();
+        if (inInput && inInput !== typed && matchesOption(inInput, v)) return true;
       }
       return false;
     } finally {
@@ -1996,11 +2237,13 @@
       return true;
     }
 
-    // 3. Click or trigger the combobox to open options list
+    // 3. Open it from the control a real click lands on (react-select ignores
+    //    a mousedown whose target is its inner input).
     try {
       el.focus();
-      el.click();
-      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      const control = pickerControl(el);
+      if (control) openPickerControl(control, el);
+      else { el.click(); mouseSequence(el); }
     } catch (e) {}
 
     // 4. Search for the opened listbox / dropdown container in document or shadow root
@@ -2523,6 +2766,8 @@
     fillElementAsync,
     fillCustomComboboxAsync,
     comboboxText,
+    pickerChosenText,
+    pickerControl,
     visibleOptions,
     fillRadioGroup,
     fillDateElement,
@@ -2537,5 +2782,8 @@
     getResumeFile,
     isCaptchaCheckbox,
     isHoneypot,
+    isPickerProxy,
+    isPlaceholderSelect,
+    isLocaleSelector,
   };
 })();

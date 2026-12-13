@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>react-select pickers fixture — Greenhouse job-boards style</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 620px; margin: 40px auto; color: #333; }
+    h2 { color: #8b7355; border-bottom: 2px solid #8b7355; padding-bottom: 8px; }
+    .field { margin-bottom: 24px; }
+    label { font-weight: 600; display: block; margin-bottom: 4px; }
+    .select__container { position: relative; }
+    .select__control {
+      display: flex; align-items: center; border: 1px solid #d1d5db; border-radius: 6px;
+      min-height: 40px; padding: 2px 8px; background: #fff; cursor: pointer;
+    }
+    .select__value-container { flex: 1; display: flex; align-items: center; gap: 4px; }
+    .select__input { flex: 1; border: 0; outline: 0; padding: 6px 0; font-size: 14px; }
+    .select__placeholder { color: #9ca3af; font-size: 14px; }
+    .select__dropdown-indicator { color: #6b7280; padding: 0 4px; }
+    .select__menu {
+      position: absolute; z-index: 5; left: 0; right: 0; background: #fff;
+      border: 1px solid #d1d5db; border-radius: 6px; margin-top: 2px;
+      max-height: 220px; overflow-y: auto; box-shadow: 0 4px 12px rgba(0,0,0,.08);
+    }
+    .select__option { padding: 8px 10px; font-size: 14px; cursor: pointer; }
+    .select__option:hover, .select__option.is-focused { background: #f3f4f6; }
+    .select__single-value { font-size: 14px; }
+    .submit-btn {
+      display: block; width: 100%; padding: 14px; background: #8b7355; color: #fff;
+      border: none; border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; margin-top: 24px;
+    }
+  </style>
+</head>
+<body>
+  <h2>react-select pickers</h2>
+  <p>Greenhouse's new job-boards render each country/location choice as a
+  react-select: the real control is the <code>.select__control</code> div, and its
+  inner <code>.select__input</code> ignores the mousedown that opens the menu.
+  The pick then clears that input and shows the answer in
+  <code>.select__single-value</code>.</p>
+
+  <form id="rsForm" data-site="greenhouse">
+    <div class="field">
+      <label id="rs_country_label" for="rs_country">Country</label>
+      <div class="select__container" id="rs_country_container">
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="rs_country_shown" style="display:none"></div>
+            <div class="select__placeholder">Select...</div>
+            <input class="select__input" id="rs_country" type="text" role="combobox"
+                   aria-haspopup="listbox" aria-expanded="false" aria-autocomplete="list"
+                   autocomplete="off" aria-labelledby="rs_country_label">
+          </div>
+          <div class="select__indicators">
+            <div class="select__indicator select__dropdown-indicator" aria-hidden="true">▾</div>
+          </div>
+        </div>
+        <div class="select__menu" role="listbox" hidden></div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label id="rs_city_label" for="rs_city">Location (City)</label>
+      <div class="select__container" id="rs_city_container">
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="rs_city_shown" style="display:none"></div>
+            <div class="select__placeholder">Select...</div>
+            <input class="select__input" id="rs_city" type="text" role="combobox"
+                   aria-haspopup="listbox" aria-expanded="false" aria-autocomplete="list"
+                   autocomplete="off" aria-labelledby="rs_city_label">
+          </div>
+          <div class="select__indicators">
+            <div class="select__indicator select__dropdown-indicator" aria-hidden="true">▾</div>
+          </div>
+        </div>
+        <div class="select__menu" role="listbox" hidden></div>
+      </div>
+    </div>
+  </form>
+
+  <button type="submit" class="submit-btn" form="rsForm">Submit application</button>
+
+  <script>
+  /*
+   * A small but faithful react-select v5 mock:
+   *  - the menu opens from a mousedown on `.select__control`;
+   *  - a mousedown whose target is the inner input is IGNORED (that early
+   *    return is the behaviour the real component has, and it is what made a
+   *    synthetic click on the input do nothing);
+   *  - typing opens/filters the list;
+   *  - the dropdown arrow toggles the menu;
+   *  - a pick CLEARS the search input and renders `.select__single-value`.
+   */
+  (function () {
+    var COUNTRIES = [
+      'Australia', 'Bahrain', 'Canada', 'Egypt', 'France', 'Germany', 'India',
+      'Jordan', 'Kuwait', 'Lebanon', 'Netherlands', 'Oman', 'Pakistan', 'Qatar',
+      'Saudi Arabia', 'Singapore', 'South Africa', 'Spain', 'United Arab Emirates',
+      'United Kingdom', 'United States',
+    ];
+
+    function setup(root) {
+      var control = root.querySelector('.select__control');
+      var input = root.querySelector('.select__input');
+      var menu = root.querySelector('.select__menu');
+      var single = root.querySelector('.select__single-value');
+      var placeholder = root.querySelector('.select__placeholder');
+      var indicator = root.querySelector('.select__dropdown-indicator');
+      var async = root.id === 'rs_city_container';
+
+      var state = { value: '', open: false, query: '', options: [], loaded: !async };
+
+      function render() {
+        control.setAttribute('aria-expanded', String(state.open));
+        menu.hidden = !state.open;
+        single.textContent = state.value;
+        single.style.display = state.value ? '' : 'none';
+        placeholder.style.display = state.value ? 'none' : '';
+        if (!state.open) return;
+        var q = state.query.toLowerCase();
+        var list = state.options.filter(function (o) {
+          return !q || o.toLowerCase().indexOf(q) !== -1;
+        });
+        menu.innerHTML = list.map(function (o) {
+          return '<div class="select__option" role="option" data-value="' +
+            o.replace(/"/g, '&quot;') + '">' + o + '</div>';
+        }).join('');
+      }
+
+      function open() {
+        if (state.open) return;
+        state.open = true;
+        render();
+        if (async && !state.loaded) {
+          window.setTimeout(function () {
+            state.options = ['Abu Dhabi', 'Al Ain', 'Dubai', 'Sharjah'];
+            state.loaded = true;
+            render();
+          }, 250);
+        }
+      }
+
+      function close() { state.open = false; render(); }
+
+      function commit(label) {
+        if (!label) return;
+        state.value = label;
+        state.query = '';
+        input.value = '';
+        state.open = false;
+        render();
+      }
+
+      /* The control opens the menu — and ignores a mousedown that started on
+       * the input, exactly like react-select's SelectControl. */
+      control.addEventListener('mousedown', function (e) {
+        if (e.target && e.target.tagName === 'INPUT') return;
+        e.preventDefault();
+        if (state.open) close(); else open();
+      });
+
+      indicator.addEventListener('mousedown', function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (state.open) close(); else open();
+      });
+
+      input.addEventListener('focus', function () { if (!state.open) open(); });
+
+      input.addEventListener('input', function () {
+        state.query = input.value;
+        state.open = true;
+        render();
+      });
+
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowDown' || e.keyCode === 40) { e.preventDefault(); open(); }
+        if (e.key === 'Escape') close();
+      });
+
+      menu.addEventListener('mousedown', function (e) {
+        var opt = e.target && e.target.closest ? e.target.closest('.select__option') : null;
+        if (!opt) return;
+        e.preventDefault();
+        commit(opt.getAttribute('data-value') || opt.textContent);
+      });
+
+      window.addEventListener('mousedown', function (e) {
+        if (!root.contains(e.target)) close();
+      });
+
+      if (!async) {
+        state.options = COUNTRIES;
+        render();
+      } else {
+        state.options = [];
+        render();
+      }
+    }
+
+    document.querySelectorAll('.select__container').forEach(setup);
+  })();
+  </script>
+</body>
+</html>

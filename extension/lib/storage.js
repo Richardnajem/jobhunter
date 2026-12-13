@@ -559,14 +559,27 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
    * and the old value is kept in `previousValues` (the last five) for reference,
    * so nothing is lost and no stale answer can win.
    */
+  /*
+   * The row key: the question, numbered or not.
+   *
+   * "2. Notice period" and "Notice period" are one question, so they are one
+   * row. Uses SchemaLib.questionKey when it is loaded (it is in every runtime
+   * context and in the desktop console); the plain lower-cased label is the
+   * fallback for a bare test that only loads this file.
+   */
+  function memoryKey(entry) {
+    const raw = String((entry && (entry.labelKey || entry.label)) || '').toLowerCase().trim();
+    if (!raw) return '';
+    const S = globalThis.SchemaLib;
+    return S && typeof S.questionKey === 'function' ? S.questionKey(raw) : raw;
+  }
+
   async function saveMemoryEntry(entry) {
     const list = await getMemory();
-    const key = String(entry.labelKey || entry.label || '').toLowerCase().trim();
+    const key = memoryKey(entry);
     const val = String(entry.value || '').trim();
     if (!key || !val) return list;
-    const existing = list.find(
-      (e) => String(e.labelKey || e.label || '').toLowerCase().trim() === key
-    );
+    const existing = list.find((e) => memoryKey(e) === key);
     if (existing) {
       const old = String(existing.value || '').trim();
       if (old && old.toLowerCase() !== val.toLowerCase()) {
@@ -585,7 +598,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
       /* Older builds could leave several rows for one key — collapse them. */
       for (let i = list.length - 1; i >= 0; i--) {
         if (list[i] === existing) continue;
-        if (String(list[i].labelKey || list[i].label || '').toLowerCase().trim() !== key) continue;
+        if (memoryKey(list[i]) !== key) continue;
         existing.count += Number(list[i].count) || 0;
         list.splice(i, 1);
       }
@@ -625,7 +638,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     let removed = 0;
 
     for (const entry of list) {
-      const key = String(entry.labelKey || entry.label || '').toLowerCase().trim();
+      const key = memoryKey(entry);
       if (!key) { kept.push(entry); continue; }
       const seen = byKey.get(key);
       if (!seen) {
@@ -1153,6 +1166,32 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
   async function appendTabRun(run) {
     const list = await getTabRuns();
     const r = Object.assign({ id: 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), ts: Date.now() }, run || {});
+    /* Which model answered, and from which build: a bad apply must be
+     * reproducible after the settings or the extension have moved on. The
+     * snapshot is taken once, when the run row is first written. */
+    if (!r.llm) {
+      try {
+        const settings = await getSettings();
+        const llm = settings.llm || {};
+        r.llm = {
+          enabled: !!llm.enabled,
+          provider: String(llm.provider || ''),
+          model: String(llm.model || ''),
+          visionModel: String(llm.visionModel || ''),
+          preset: String(llm.preset || ''),
+          temperature: Number(llm.temperature) || 0,
+          maxTokens: Number(llm.maxTokens) || 0,
+        };
+      } catch (_) { /* a run record without the snapshot is still a record */ }
+    }
+    if (!r.build) {
+      try {
+        const a = api();
+        if (a && a.runtime && typeof a.runtime.getManifest === 'function') {
+          r.build = String(a.runtime.getManifest().version || '');
+        }
+      } catch (_) { /* not available in a page/desktop shim */ }
+    }
     const head = list[0];
     if (head && sameRun(head, r) && Date.now() - (Number(head.ts) || 0) < TABRUN_MERGE_WINDOW_MS) {
       list[0] = mergeTabRun(head, r);

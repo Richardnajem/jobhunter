@@ -82,6 +82,122 @@ test('fillCheckboxGroup: empty group returns false', () => {
   assert.equal(D.fillCheckboxGroup(null, 'Yes'), false);
 });
 
+/*
+ * A design-system picker (Greenhouse's new job-boards, every react-select form)
+ * renders the real picker plus a bare proxy input beside it. The proxy carries
+ * no id, name or label, so it was collected as a SECOND row for the same
+ * question — and a fill could type into the proxy, which the picker never reads.
+ */
+function fakeInput(attrs, parentQuery) {
+  return {
+    tagName: 'INPUT',
+    type: (attrs && attrs.type) || 'text',
+    id: (attrs && attrs.id) || '',
+    name: (attrs && attrs.name) || '',
+    disabled: false,
+    readOnly: false,
+    getAttribute: (k) => (attrs && attrs[k]) || null,
+    parentElement: parentQuery ? { querySelector: parentQuery } : null,
+  };
+}
+
+const PICKER = { tagName: 'INPUT', className: 'select__input' };
+
+ test('a picker\'s bare proxy input is not a field of its own', () => {
+  /* The proxy: nothing identifies it, and a picker sits in the same wrapper. */
+  const proxy = fakeInput({}, () => PICKER);
+  assert.equal(D.isPickerProxy(proxy), true);
+});
+
+test('a labelled input in the same wrapper is still a real field', () => {
+  assert.equal(D.isPickerProxy(fakeInput({ id: 'nickname' }, () => PICKER)), false);
+  assert.equal(D.isPickerProxy(fakeInput({ placeholder: 'Type here' }, () => PICKER)), false);
+  assert.equal(D.isPickerProxy(fakeInput({ 'aria-label': 'Answer' }, () => PICKER)), false);
+  /* No picker beside it — an unlabelled input is left alone. */
+  assert.equal(D.isPickerProxy(fakeInput({}, () => null)), false);
+  /* Never a checkbox/email/tel box. */
+  assert.equal(D.isPickerProxy(fakeInput({ type: 'email' }, () => PICKER)), false);
+});
+
+/*
+ * react-select CLEARS its search input after a pick and renders the choice in
+ * `.select__single-value`. Reading the input back said "empty", so a good pick
+ * was retried and finally logged as "no option matched". The committed value is
+ * the only proof; the query we typed into the box is not.
+ */
+function fakePickerInput(shown) {
+  const single = { textContent: shown, offsetParent: {}, getClientRects: () => [1] };
+  const scope = {
+    textContent: shown,
+    querySelector: (sel) => (/single-value/i.test(sel) ? single : null),
+  };
+  const input = fakeInput({});
+  input.value = '';
+  input.closest = (sel) => (/control/i.test(sel) ? scope : null);
+  return input;
+}
+
+test('a react-select pick is read from its single value, not the cleared input', () => {
+  const input = fakePickerInput('United Arab Emirates');
+  assert.equal(D.pickerChosenText(input), 'United Arab Emirates');
+  assert.equal(D.comboboxText(input), 'United Arab Emirates');
+});
+
+test('a typed query is not a committed value', () => {
+  const input = fakePickerInput('');
+  input.value = 'United Arab';
+  assert.equal(D.pickerChosenText(input), '');
+  assert.equal(D.comboboxText(input), 'United Arab');
+});
+
+test('a react-select control is a picker without aria attributes', () => {
+  const div = (cls) => ({ tagName: 'DIV', className: cls, type: '', readOnly: false, getAttribute: () => null });
+  assert.equal(D.isPicker(div('select__control')), true);
+  assert.equal(D.isPicker(div('card')), false);
+});
+
+/* A <select> still on "Please select" is not an answer. The field fires
+ * `focusout` when the user merely clicks it, and that used to save "-1" as the
+ * remembered answer, replacing the real one. */
+function fakeSelect(selectedText, selectedValue, all) {
+  const options = (all || []).map((t) => ({ textContent: t, value: t }));
+  if (selectedText != null) options[options.length] = { textContent: selectedText, value: selectedValue };
+  const idx = selectedText == null ? -1 : options.length - 1;
+  return { tagName: 'SELECT', selectedIndex: idx, options };
+}
+
+test('a select on its placeholder option is not an answer', () => {
+  assert.equal(D.isPlaceholderSelect(fakeSelect('Please Select', '-1', ['Yes', 'No'])), true);
+  assert.equal(D.isPlaceholderSelect(fakeSelect('-- Select --', '', ['Yes', 'No'])), true);
+  assert.equal(D.isPlaceholderSelect(fakeSelect('Yes', 'yes', ['Yes', 'No'])), false);
+  assert.equal(D.isPlaceholderSelect({ tagName: 'INPUT' }), false);
+});
+
+/* Teamtailor's address box is a places autocomplete named
+ * `candidate[location][query]`. The word "query" made it a site `search` row,
+ * so the CV's address was never typed into a real application. */
+test('an address autocomplete is not a site search', () => {
+  const address = fakeInput({
+    name: 'candidate[location][query]',
+    placeholder: 'Start typing your address',
+    autocomplete: 'street-address',
+  });
+  assert.equal(D.isSiteSearchControl(address, 'Address'), false);
+  /* The rule still holds for a real site search. */
+  assert.equal(D.isSiteSearchControl(fakeInput({ name: 'job_search', placeholder: 'Search jobs' }), 'Search'), true);
+});
+
+/* A live Greenhouse form saved its own "Select language" value (ar_AE) as one
+ * of the user's answers. Page chrome is not a question. */
+test('a site language switcher is not an answer to learn', () => {
+  assert.equal(D.isLocaleSelector(fakeSelect('العربية', 'ar_AE'), 'Select language'), true);
+  assert.equal(D.isLocaleSelector(fakeSelect('English', 'en_US'), 'Change language'), true);
+  /* A real question that happens to mention a language is left alone. */
+  assert.equal(D.isLocaleSelector(fakeSelect('Arabic', 'Arabic'), 'Preferred language'), false);
+  assert.equal(D.isLocaleSelector(fakeSelect('United Arab Emirates', 'AE'), 'Country'), false);
+  assert.equal(D.isLocaleSelector(null, 'Select language'), false);
+});
+
 test('checkbox consent classification', () => {
   const res = S.classifyLabel('I agree with the terms and conditions', '', []);
   assert.equal(res.kind, 'consent');

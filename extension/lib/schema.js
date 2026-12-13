@@ -64,8 +64,45 @@
     'detail', 'details', 'briefly', 'short', 'full', 'exact',
   ]);
 
+  /*
+   * Question numbering is not part of the question.
+   *
+   * Applications number their questions ("1. Notice period", "Q3: Do you have
+   * a driving licence?"). The number was a "distinctive" word, so the same
+   * question asked on two sites — or on the same site after a re-render — was
+   * two different questions and the saved answer was never reused. A token that
+   * is only a number ("1", "12a") or a numbered marker ("q3", "question 7",
+   * "5.") says nothing about what is being asked.
+   */
+  const NUMBERING_TOKEN_RE = /^(q|question|no|num|item|field)?\d+[a-z]?$/;
+
+  /*
+   * Drop a LEADING question number, and nothing else.
+   *
+   * Forms prefix their numbering ("1. Notice period", "Q3: Salary"), so only the
+   * first token can be a marker. A number anywhere else may be the point of the
+   * question ("Years of experience in the last 5" or the label "Question 2"),
+   * and stripping it would merge questions that are not the same. A label that
+   * is only a marker keeps it — an empty key would lose the answer entirely.
+   */
+  function questionTokens(text) {
+    const list = tokens(text);
+    if (list.length <= 1 || !NUMBERING_TOKEN_RE.test(list[0])) return list;
+    const rest = list.slice(1);
+    return rest.some((t) => !NUMBERING_TOKEN_RE.test(t) && !FILLER_TOKENS.has(t)) ? rest : list;
+  }
+
   function distinctiveTokens(text) {
-    return new Set(tokens(text).filter((t) => !FILLER_TOKENS.has(t)));
+    return new Set(questionTokens(text).filter((t) => !FILLER_TOKENS.has(t)));
+  }
+
+  /*
+   * The stable key for "this question" — the normalized label with its numbering
+   * removed. Used by the answer memory so one question keeps one row even when a
+   * form numbers it ("2. Notice period" and "Notice period" are one row).
+   */
+  function questionKey(text) {
+    return questionTokens(text).join(' ');
   }
 
   /** True when both labels ask for the same thing, wording aside. */
@@ -428,6 +465,7 @@
     tokens,
     labelSimilarity,
     distinctiveTokens,
+    questionKey,
     sameQuestionLabel,
     isSensitiveLabel,
     isQuestionLabel,

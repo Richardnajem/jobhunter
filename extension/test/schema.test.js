@@ -135,6 +135,25 @@ test('bestMemoryFor finds similar questions', () => {
     [{ id: 'm9', labelKey: 'what is your current salary', value: '14,000 AED' }]), null);
 });
 
+/*
+ * Question numbering is not part of the question.
+ *
+ * Forms number their questions ("1. Notice period", "Q3: …"). The number used
+ * to count as a distinctive word, so the same question asked on another site was
+ * a different question and the saved answer was never reused.
+ */
+test('question numbering does not make a new question', () => {
+  assert.equal(S.sameQuestionLabel('2. Notice period', 'Notice period'), true);
+  assert.equal(S.sameQuestionLabel('Q3: What is your salary expectation?', 'Salary expectation'), true);
+  assert.equal(S.questionKey('12. Notice Period?'), 'notice period');
+  assert.equal(S.questionKey('Q3: Salary expectation'), 'salary expectation');
+  const mem = [{ id: 'm1', labelKey: 'notice period', label: 'Notice period', value: '1 month' }];
+  assert.equal((S.bestMemoryFor('2. Notice period', mem) || {}).value, '1 month');
+  /* Strip the number, not the subject: two numbered questions that name
+   * different employers are still two questions. */
+  assert.equal(S.sameQuestionLabel('1. Have you worked at Kangaroo Rewards?', '2. Have you worked at Salient Fidelity?'), false);
+});
+
 test('bestMemoryFor does NOT match random keywords from a different question', () => {
   const memory = [
     { id: 'm1', labelKey: 'what is your current salary', value: '14,000 AED' },

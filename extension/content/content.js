@@ -686,15 +686,7 @@
      * Select" option (value "-1") would look like an answered field. */
     const ph = el.getAttribute && el.getAttribute('placeholder');
     if (ph && cur === String(ph).trim()) return true;
-    if (el.tagName === 'SELECT' && el.selectedIndex >= 0) {
-      const sel = el.options[el.selectedIndex];
-      if (sel) {
-        const txt = String(sel.textContent || sel.text || '').trim();
-        // Dashes/brackets are decorative: "-- Select --", "[ Choose ]",
-        // "Please select an option…" are all placeholders.
-        if (/^[-\[\s]*(please select|select|choose|please choose|select an option|none|n a|na|not selected|pick)[-\]\s.…]*$/i.test(txt)) return true;
-      }
-    }
+    if (el.tagName === 'SELECT' && D.isPlaceholderSelect(el)) return true;
 
     /* Any other non-empty value is a real answer: the user's, the site's, or a
      * copy of the profile. Only a value **we** wrote may be replaced, so
@@ -1235,6 +1227,19 @@
    */
   const pendingCaptures = new Map(); // element → timer id
 
+  /*
+   * Only learn what the user actually changed.
+   *
+   * Capturing whatever a field held when it lost focus also captured values the
+   * page had already filled and the user only tabbed past — a live Greenhouse
+   * form had the same "Website" answer saved nine times. The value a field had
+   * when it gained focus is the baseline: no change means nothing to learn
+   * (learnPrefilled already records what the page shipped). This is the "only
+   * an explicit edit is an answer" rule used by other open-source autofillers
+   * (e.g. github.com/berellevy/job_app_filler, mazentalsam/csjobs-autofill).
+   */
+  const valueAtFocus = new WeakMap();
+
   function scheduleCapture(el) {
     if (!el || el.nodeType !== 1) return;
     const tag = el.tagName;
@@ -1250,6 +1255,11 @@
     if (!editable && !widget && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
     const type = String(el.type || '').toLowerCase();
     if (type === 'password' || type === 'checkbox' || type === 'radio') return;
+    /* A file input's `change` fires the moment the resume is attached, and its
+     * value is a fake path (`C:\\fakepath\\Richard_Najem_Resume.pdf`). That was
+     * saved as the answer to the question "Attach" — a live Greenhouse run left
+     * it in the memory. It is a chosen file, not an answer. */
+    if (type === 'file') return;
     if ((el.getAttribute('autocomplete') || '').includes('password')) return;
     if (window.__jafFilling) return; // our own programmatic fill
     const prev = pendingCaptures.get(el);
@@ -1270,6 +1280,15 @@
   }
 
   function attachLearning() {
+    document.addEventListener(
+      'focusin',
+      (e) => {
+        const path = e.composedPath ? e.composedPath() : null;
+        const el = path && path.length ? path[0] : e.target;
+        if (el && el.nodeType === 1) valueAtFocus.set(el, capturedValue(el));
+      },
+      true
+    );
     // Focus events are composed: for a field inside a shadow root,
     // e.target is retargeted to the host element. composedPath()[0] is
     // the real field the user just left.
@@ -1317,6 +1336,30 @@
     if (!label || !value) return;
     if (S.isSensitiveLabel(label)) return;
     if (S.isSensitiveLabel(value)) return;
+    /*
+     * Things that are not answers, and were being remembered as if they were:
+     *
+     * - a bot trap ("leave this field blank"): typing in it is what makes an ATS
+     *   throw the application away, and remembering it is worse;
+     * - the site's own search / filter box: "python" in a job-board search is
+     *   not an answer to a question about the user;
+     * - a <select> still on "-- Please select --": the field fires `focusout` as
+     *   soon as the user clicks it and moves on, which saved "-1" (or the
+     *   placeholder's text) as the answer to that question — overwriting the real
+     *   answer that was already in the memory.
+     */
+    if (D.isHoneypot(el)) return;
+    if (D.isSiteSearchControl(el, label)) return;
+    if (D.isPlaceholderSelect(el)) return;
+    if (String(el.type || '').toLowerCase() === 'file') return;
+    /* The site's own language switcher ("Select language" = ar_AE) is page
+     * chrome, not a question about the user. */
+    if (D.isLocaleSelector(el, label)) return;
+    /* Nothing typed here since it got focus: the page's own value, already
+     * learned by learnPrefilled — not an answer the user gave. */
+    const atFocus = valueAtFocus.get(el);
+    if (atFocus !== undefined && atFocus === value) return;
+    valueAtFocus.delete(el);
     /*
      * Only an identical (label, value) saved moments ago is skipped — the same
      * field fires both `change` and `focusout`. The old guard dropped every
@@ -1414,6 +1457,12 @@
     for (const f of fields) {
       if (f.sensitive || f.kind === 'consent' || f.kind === 'resume' || f.kind === 'search') continue;
       if (f.profileKey === 'resumeText' || f.profileKey === 'coverLetter') continue;
+      /* A chosen file is not an answer, and neither is the site's language
+       * switcher — a live Greenhouse form taught the memory both
+       * (`C:\\fakepath\\…Resume.pdf` for "Attach", `ar_AE` for "Select
+       * language"). */
+      if (f.el && String(f.el.type || '').toLowerCase() === 'file') continue;
+      if (D.isLocaleSelector(f.el, f.label || f.labelKey)) continue;
       if (shouldFill(f.el, false)) continue; // empty — nothing to learn here
       /* Never learn our own output: we wrote it, so it is not an answer the
        * user gave. Without this, filling a field and learning it back fed
@@ -2457,6 +2506,12 @@
       /* Read-only field report for the console's page test. Answered from any
        * frame; the top frame is the one the console asks. */
       case 'probe-fields': {
+        /* Only the top frame answers. `chrome.tabs.sendMessage` with no frameId
+         * reaches every frame, so on a page with a reCAPTCHA or an analytics
+         * iframe the console was handed *that* frame's empty report (a live
+         * Greenhouse form: 12 inputs on the page, "0 rows detected"). The top
+         * document is the page the user is looking at. */
+        if (!isTopFrame) return false;
         (initReady || Promise.resolve()).then(() => {
           try { sendResponse(probeFields()); } catch (e) { sendResponse({ ok: false, error: (e && e.message) || String(e) }); }
         });

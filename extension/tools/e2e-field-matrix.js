@@ -223,6 +223,19 @@ const FIXTURES = [
     expectEmpty: ['ft_search'],
   },
   {
+    /* Greenhouse's new job-boards: the real choice is a react-select. Its menu
+     * opens from a mousedown on `.select__control` and IGNORES one on the inner
+     * input; the pick then clears that input and shows the answer in
+     * `.select__single-value`. Both the plain and the async picker must fill. */
+    name: 'react-select pickers',
+    file: 'demo/fixtures/form-react-select.html',
+    verify: {
+      rs_country_shown: 'United Arab Emirates',
+      rs_city_shown: 'Abu Dhabi',
+    },
+    types: { rs_country_shown: 'react-select', rs_city_shown: 'react-select-async' },
+  },
+  {
     name: 'SPA Multi-step (late mount)',
     file: 'demo/fixtures/form-spa.html',
     /* Step 2 mounts only after clicking #spa_next — exercises the
