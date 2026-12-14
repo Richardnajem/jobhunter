@@ -359,7 +359,13 @@
 
   function toast(msg, ms) {
     const t = el('div', 'toast', escapeHtml(msg));
-    document.documentElement.appendChild(t);
+    /* The toast's styles are scoped to `#jaf-root .jaf-toast`, so it must live
+     * INSIDE the widget. Appended to <html> it had no styles at all: it was one
+     * unstyled line at the end of the document, so "Not saved — …" looked like
+     * nothing had happened (found in a real browser run on a live BambooHR
+     * form). The body is the fallback for a page with no widget. */
+    const host = document.getElementById('jaf-root') || document.body || document.documentElement;
+    host.appendChild(t);
     setTimeout(() => t.classList.add('out'), ms || 2600);
     setTimeout(() => t.remove(), (ms || 2600) + 400);
   }

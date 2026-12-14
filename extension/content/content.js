@@ -1552,6 +1552,8 @@
     const junk = junkAnswer(value);
     if (junk) {
       jafLog('skip', `not learned: "${String(value).slice(0, 40)}" is ${junk}`);
+      /* Say it out loud: a refused value must not look like it was saved. */
+      W.toast(`Not saved — "${String(value).slice(0, 20)}" is ${junk}`);
       return;
     }
     /*

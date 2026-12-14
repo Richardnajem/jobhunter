@@ -356,6 +356,14 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   `pruneMemoryDuplicates()` (run from the worker on startup/install) merges rows
   an older build already wrote. If you ever need per-site answers, add a site
   key to the entry — do not bring the duplicate rows back.
+* **A toast lives inside `#jaf-root`.** Every style in `content/widget.css` is
+  scoped to `#jaf-root .jaf-…`, and `WidgetLib.toast` used to append its node to
+  `<html>` — outside the widget — so toasts had no styles at all and only showed
+  as a bare line at the end of the document. A real-browser run proved it: the
+  refusal "Not saved — \"diididi\"…" was found in the DOM but invisible on the
+  page. `toast()` now appends to `#jaf-root` (body as the fallback) — check it in
+  a screenshot after changing it, not just with `querySelector`.
+
 * **A skip is not an error.** `JafLog.skip` exists for "why nothing happened" and goes to `console.debug`, because the browser's extension Errors panel lists warnings/errors and a page produces dozens of skips. Only `error` (and `JafLog.fail`, which also files a structured entry) belongs in that panel. If you add a log line that describes normal behaviour, it is a skip.
 * **A results list is read-only.** `isResultsListPage()` (content.js) feeds
   `blockedHere()`, so on LinkedIn/Indeed results pages fill, AI answers, learning

@@ -369,7 +369,7 @@ $('mem-clean').addEventListener('click', async () => {
   const res = await St.pruneJunkAnswers();
   renderMemory($('mem-search').value);
   renderMemoryCount();
-  flashStatus('ai-status', res && res.removed
+  flashStatus('mem-status', res && res.removed
     ? `Removed ${res.removed} junk answer${res.removed > 1 ? 's' : ''} ✓`
     : 'No junk answers found');
 });
