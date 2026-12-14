@@ -11,6 +11,8 @@
     autofill: {
       enabled: true,      // master switch — when off, JobHunter does nothing on the page
       onLoad: true,       // fill detected fields automatically when a form is found
+      jobPagesOnly: true, // automatic work happens only on a job page (LinkedIn, a board, a posting) — see content.js jobPageHere()
+      autoTailor: true,   // put the posting's own words at the top of the CV text, from words the CV already has (lib/tailor.js autoTailor)
       overwrite: false,   // overwrite fields that already have a value
       highlight: true,    // flash filled fields
       learn: true,        // memorize answers you type in forms
@@ -52,6 +54,7 @@
       visionFallback: true,           // screenshot + vision model when the DOM stalls
       skipSensitive: true,            // never touch passwords/SSN/card/agreement
       scanAllTabs: true,              // include every tab in "read all tabs"
+      humanize: true,                 // read the posting first, click and type like a person
       maxTabsPerRun: 10,              // cap for one run-all pass
       openSavedTabs: true,            // "Start auto-applying" opens saved job pages that aren't open
       maxOpenPerRun: 3,               // …but never more than this many at once
@@ -116,7 +119,11 @@
    * paste fields. Keep a function (not a shared object) so callers can't
    * mutate the default across calls. */
   function emptyProfile() {
-    return { basics: {}, experiences: [], educations: [], resumeText: '' };
+    /* cvVariants: one CV per job category/field. Each entry is
+     * { id, name, category, keywords, resumeText, resumeFile, resumeMeta,
+     *   isDefault }. The main resume above stays the fallback when nothing
+     * matches, so a profile with no variants behaves exactly as before. */
+    return { basics: {}, experiences: [], educations: [], resumeText: '', cvVariants: [] };
   }
 
   const RICHARD_CV_DATA = {
@@ -447,6 +454,8 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
       resumeMeta: p.resumeMeta || null,
       // resumeFile: { name, type, base64, assetPath } — binary resume file for file upload inputs
       resumeFile: p.resumeFile || RICHARD_CV_DATA.resumeFile || null,
+      // Saved CVs by job category (lib/jobcontext.js chooseProfile picks one)
+      cvVariants: Array.isArray(p.cvVariants) ? p.cvVariants.filter(Boolean) : [],
     };
   }
   async function setProfile(profile) {
@@ -1013,6 +1022,38 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
   }
 
   /*
+   * A word-only CV copy for ONE posting (Settings → Resume → Tailor CV words).
+   *
+   * Stored on the job row, not on the CV: the master CV and its file are never
+   * changed by tailoring, so the next application to another job still sends
+   * the CV the user designed. An empty text removes the copy.
+   */
+  async function setJobResume(id, text) {
+    const list = await getJobs();
+    const entry = list.find((x) => x.id === id);
+    if (!entry) return list;
+    const clean = String(text || '').trim().slice(0, 30000);
+    if (clean) {
+      entry.resumeText = clean;
+      entry.resumeEditedAt = Date.now();
+    } else {
+      delete entry.resumeText;
+      entry.resumeEditedAt = null;
+    }
+    entry.updatedAt = Date.now();
+    await set({ jobs: list });
+    return list;
+  }
+
+  /* The stored posting for a URL, so a page can find its own tailored words. */
+  async function jobForUrl(url) {
+    const key = jobUrlKeyFor(url);
+    if (!key) return null;
+    const list = await getJobs();
+    return list.find((x) => jobUrlKeyFor(x.url) === key) || null;
+  }
+
+  /*
    * Mark a registered posting as one to apply to ('prefer'), one to leave
    * alone ('reject'), or neither (''). This is the user's call and it outranks
    * the matcher: the driver applies to what they picked even when the score is
@@ -1285,6 +1326,8 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     updateJob,
     deleteJob,
     setJobDecision,
+    setJobResume,
+    jobForUrl,
     pruneSavedJobs,
     clearJobs,
     getTabRuns,

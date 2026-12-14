@@ -127,7 +127,7 @@ async function main() {
       experiences: [], educations: [], resumeText: '',
     };
     await evalIn(swConn, `(async () => {
-      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null } });
+      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, jobPagesOnly: false, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null } });
       return true;
     })()`);
 

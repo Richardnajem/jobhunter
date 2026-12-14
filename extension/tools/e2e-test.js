@@ -193,7 +193,7 @@ async function main() {
     const swConn = await cdpConnect(sw.webSocketDebuggerUrl);
     await swConn.send('Runtime.enable');
     await evalIn(swConn, `(async () => {
-      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: ${JSON.stringify({ autofill: { enabled: true, onLoad: true, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false, provider: 'openai', endpoint: 'http://127.0.0.1:1234/v1', model: 'local-model', apiKey: '', temperature: 0.4, maxTokens: 600 }, blockedSites: [], widgetPos: null }) } });
+      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: ${JSON.stringify({ autofill: { enabled: true, onLoad: true, jobPagesOnly: false, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false, provider: 'openai', endpoint: 'http://127.0.0.1:1234/v1', model: 'local-model', apiKey: '', temperature: 0.4, maxTokens: 600 }, blockedSites: [], widgetPos: null }) } });
       return true;
     })()`);
 

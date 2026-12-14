@@ -39,7 +39,12 @@
   let initReady = null;
 
   let settings = null;
+  /* The saved profile as stored (all CVs). `profile` is the copy the fill
+   * engine uses: its resume fields may be replaced by the CV variant that
+   * matches the job on this page (lib/jobcontext.js chooseProfile). */
+  let baseProfile = null;
   let profile = null;
+  let jobInfo = null;
   let memory = [];
   let widget = null;
   let lastRenderSig = ''; // signature of the last widget render (skip identical re-renders)
@@ -380,9 +385,10 @@
 
   function renderMerged() {
     if (!isTopFrame) return;
-    // Site blocked (popup/widget "Don't run on this site") → never render,
-    // even if stale child-frame rows are still cached in childRows.
+    // Site blocked (popup/widget "Don't run on this site"), or a page that is not
+    // a job page → never render, even if stale child-frame rows are cached.
     if (settings && isBlockedSite()) return;
+    if (!activeHere()) return;
     const rows = mergedRows();
     // Skip identical re-renders — busy SPA pages mutate constantly, and
     // rebuilding the field list on every mutation makes the widget flicker
@@ -417,9 +423,108 @@
     else console.info('[JAF]', msg);
   }
 
+  /*
+   * Read the posting on this page and pick the CV that belongs to it.
+   *
+   * Recognition is keyword-based (lib/jobcontext.js): a known board, JSON-LD
+   * JobPosting, or the page's own wording ("Job description", "Apply now",
+   * "Requirements"…). The chosen CV replaces this page's resume text/file, so
+   * the same fill engine, AI answers and upload control all use it.
+   */
+  function refreshJobContext() {
+    if (!baseProfile) return;
+    try {
+      jobInfo = globalThis.JobContextLib
+        ? globalThis.JobContextLib.extractJobFromDocument(document, location.href)
+        : null;
+    } catch (err) {
+      jobInfo = null;
+      jafLog('skip', 'Job context: could not read this page — ' + (err && err.message ? err.message : String(err)));
+    }
+    let chosen = { profile: baseProfile, cv: null, reason: 'the main resume' };
+    try {
+      if (globalThis.JobContextLib) chosen = globalThis.JobContextLib.chooseProfile(baseProfile, jobInfo);
+    } catch (_) {}
+    profile = chosen.profile;
+    if (jobInfo && jobInfo.isJob) {
+      const cvName = chosen.cv ? chosen.cv.name : 'main resume';
+      jafLog('info', `Job recognised: "${jobInfo.title || 'untitled'}"${jobInfo.company ? ' at ' + jobInfo.company : ''} ` +
+        `[${(jobInfo.signals || []).slice(0, 3).join(', ')}] — CV: ${cvName} (${chosen.reason})`);
+    }
+  }
+
+  /*
+   * A posting can carry its own word-only CV copy (Settings → Resume → Tailor
+   * CV words). It replaces the TEXT used for "paste your resume" boxes and the
+   * AI, on that one posting — the saved CV and the attached file never change,
+   * so the design of the CV that goes out is exactly the one the user made.
+   */
+  let tailoredCache = { url: '', text: '' };
+
+  async function applyTailoredResume() {
+    try {
+      const url = location.href;
+      if (tailoredCache.url !== url) {
+        tailoredCache = { url, text: '' };
+        const api = globalThis.extApi || globalThis.chrome;
+        if (api && api.runtime && api.runtime.sendMessage) {
+          const res = await api.runtime.sendMessage({ type: 'job.tailored', url });
+          tailoredCache.text = res && res.resumeText ? String(res.resumeText) : '';
+        }
+      }
+      if (!tailoredCache.text || !profile) return false;
+      profile = Object.assign({}, profile, { resumeText: tailoredCache.text });
+      tailorNote = 'saved words';
+      jafLog('info', `Tailored CV words for this posting are loaded (${tailoredCache.text.length} chars) — the attached CV file is unchanged`);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /* What the CV text on this page is, for the popup: '' · 'saved words' ·
+   * 'words tailored'. Reset on every reload so it always describes this page. */
+  let tailorNote = '';
+
+  /*
+   * Tailor the CV words for the posting on this page, automatically.
+   *
+   * Every posting is read as it opens (refreshJobContext), the best CV is
+   * chosen for it (JobContextLib.chooseProfile), and this pass then puts the
+   * posting's own vocabulary at the top of that CV's TEXT — using only words
+   * the CV already contains. Nothing is invented: no skill, tool, employer or
+   * date appears that the user did not write. The CV file and its design are
+   * never touched (lib/tailor.js autoTailor returns plain text with one line).
+   *
+   * A word copy saved for this one posting wins; then nothing is rewritten.
+   */
+  function applyAutoTailor() {
+    try {
+      if (!settings || !settings.autofill || settings.autofill.autoTailor === false) return;
+      if (!profile || !jobInfo || !jobInfo.isJob) return;
+      if (!globalThis.TailorLib || typeof globalThis.TailorLib.autoTailor !== 'function') return;
+      const jobText = [jobInfo.title, jobInfo.company, jobInfo.description, (jobInfo.keywords || []).join(' ')]
+        .filter(Boolean).join('\n');
+      const res = globalThis.TailorLib.autoTailor(profile.resumeText, jobText);
+      if (!res.added.length) {
+        jafLog('skip', `Auto-tailor: left the CV words as they are — ${res.reason}`);
+        return;
+      }
+      profile = Object.assign({}, profile, { resumeText: res.text });
+      tailorNote = 'words tailored';
+      jafLog('info', `Auto-tailored CV words for "${jobInfo.title || 'this posting'}": ` +
+        `${res.added.length} word(s) the posting uses are now at the top (${res.added.slice(0, 6).join(', ')}) — ` +
+        'every one of them was already in the CV, and the attached CV file is unchanged');
+    } catch (_) {}
+  }
+
   async function reloadData() {
     settings = await St.getSettings();
-    profile = await St.getProfile();
+    baseProfile = await St.getProfile();
+    tailorNote = '';
+    refreshJobContext();
+    const usedSavedWords = await applyTailoredResume();
+    if (!usedSavedWords) applyAutoTailor();
     memory = await St.getMemory();
     if (widget) widget.setLearn(settings.autofill.learn);
 
@@ -463,6 +568,79 @@
       if (JB && typeof JB.isSearchResults === 'function') return !!JB.isSearchResults(location.href);
     } catch (_) {}
     return false;
+  }
+
+  /*
+   * Is this page a place JobHunter should act on at all?
+   *
+   * "Never run on these sites" stopped automatic work on a blocked host, but the
+   * extension still watched every page that had an input on it — a news comment
+   * box, a webmail subject line, a shop's checkout — and filled it. This gate
+   * restricts the AUTOMATIC work (scan, widget, on-load fill, on-load AI,
+   * learning) to:
+   *
+   *   - a known job board on a posting, application or results address
+   *     (LinkedIn, Indeed, Bayt, Greenhouse, Workday… — lib/jobboards.js),
+   *   - any page that publishes a JobPosting or reads like one ("Job
+   *     description", "Responsibilities", "Apply now"… — lib/jobcontext.js),
+   *     so an unknown employer careers page still works, and
+   *   - a job-results list, which is read and never filled.
+   *
+   * The user's own press (popup Fill / AI / Learn, the ⚡ toggle) still works on
+   * any page that is not blocked — that is a request, not a guess. Setting
+   * `autofill.jobPagesOnly` to false restores the old everywhere behaviour.
+   */
+  let jobPageCache = { url: '', value: null };
+  let userAskedHere = false;
+
+  function jobPageHere() {
+    const url = location.href;
+    if (jobPageCache.url === url && jobPageCache.value) return jobPageCache.value;
+    let job = false;
+    let why = '';
+    try {
+      if (globalThis.JobBoards && globalThis.JobBoards.isSearchResults(url)) {
+        job = true;
+        why = 'a job-results list';
+      }
+    } catch (_) {}
+    try {
+      if (globalThis.JobContextLib && globalThis.JobContextLib.isJobPlaceUrl(url)) {
+        job = true;
+        if (!why) why = 'a job posting on a known board';
+      }
+    } catch (_) {}
+    if (!job && globalThis.JobContextLib) {
+      try {
+        const info = globalThis.JobContextLib.extractJobFromDocument(document, url);
+        if (info && info.isJob) {
+          job = true;
+          why = `a posting (${(info.signals || []).slice(0, 3).join(', ')})`;
+        }
+      } catch (_) {}
+    }
+    const value = { job, why };
+    jobPageCache = { url, value };
+    return value;
+  }
+
+  /* Automatic work happens only on a job page (or anywhere, when the user turned
+   * the restriction off); an explicit request works anywhere it is not blocked. */
+  function activeHere() {
+    if (blockedHere()) return false;
+    if (userAskedHere) return true;
+    if (settings && settings.autofill && settings.autofill.jobPagesOnly === false) return true;
+    return jobPageHere().job;
+  }
+
+  /* The reason automatic work stayed idle — shown in the log so "nothing
+   * happened" is never a mystery. */
+  function idleReason() {
+    const blocked = blockedHere();
+    if (blocked) return blocked.reason;
+    const host = location.hostname || 'this page';
+    return `${host} is not a job page — open a posting, an application form or a results list, ` +
+      'or press Fill in the popup to use it here anyway';
   }
 
   function blockedHere() {
@@ -539,6 +717,15 @@
       unknown: unknownN,
       total: list.length,
       llmConfigured: !!(settings.llm.enabled && settings.llm.endpoint && settings.llm.model),
+      /* The popup shows whether this page is one the extension works on by
+       * itself, and whether a site block applies. */
+      jobPage: jobPageHere().job,
+      restricted: !!(settings && settings.autofill && settings.autofill.jobPagesOnly !== false),
+      siteBlocked: !!(settings && isBlockedSite()),
+      /* Which CV is attached here, and whether its words were tailored for this
+       * posting — the popup shows it, so the choice is never invisible. */
+      cv: (profile && profile.activeCv && profile.activeCv.name) ? String(profile.activeCv.name) : '',
+      tailored: tailorNote,
     };
   }
 
@@ -952,7 +1139,7 @@
        * "my dropdowns never fill" complaint.
        */
       const apply = (val) => (D.fillElementAsync
-        ? D.fillElementAsync(f.el, val)
+        ? D.fillElementAsync(f.el, val, { human: !settings || !settings.autopilot || settings.autopilot.humanize !== false })
         : Promise.resolve(D.fillElement(f.el, val)));
       let applied = await apply(value);
       /*
@@ -1529,6 +1716,9 @@
 
   function getPageJobContext() {
     try {
+      if (jobInfo && jobInfo.title) {
+        return { title: jobInfo.title, company: jobInfo.company || '' };
+      }
       const meta = document.querySelector('meta[property="og:title"]');
       let title =
         (meta && meta.content) ||
@@ -1554,7 +1744,7 @@
 
   async function askCoverLetterLLM() {
     const { title, company } = getPageJobContext();
-    const messages = globalThis.PromptLib.buildCoverLetterPrompt(title, company, profile);
+    const messages = globalThis.PromptLib.buildCoverLetterPrompt(title, company, profile, jobInfo);
     try {
       const resp = await extApi.runtime.sendMessage({
         type: 'llm.complete',
@@ -1571,11 +1761,12 @@
       return askCoverLetterLLM();
     }
     const messages = (options && options.length)
-      ? globalThis.PromptLib.buildChoiceQuestionMessages(question, options, profile)
+      ? globalThis.PromptLib.buildChoiceQuestionMessages(question, options, profile, jobInfo)
       : globalThis.PromptLib.buildQuestionMessages(
           question,
           profile,
-          findSimilarAnswer(question)
+          findSimilarAnswer(question),
+          jobInfo
         );
     try {
       const resp = await extApi.runtime.sendMessage({
@@ -1671,6 +1862,9 @@
       jafLog('skip', 'AI pass: SKIPPED — AI is not configured (Settings → AI Settings)');
       return { filled: 0, skipped: 0, error: 'not-configured' };
     }
+    /* SPA postings often render the title and body after the first scan; read
+     * them again so the AI answers against this job, not a stale page. */
+    refreshJobContext();
 
     /** Helper: collect all targets that are still unfilled right now.
      *  AI never re-answers a field that already has a value — even with
@@ -1712,7 +1906,7 @@
 
     /** Helper: try filling a single target with an AI-provided value string.
      *  Returns true when the field was successfully filled. */
-    function applyAiValue(target, val) {
+    async function applyAiValue(target, val) {
       const v = String(val == null ? '' : val).trim();
       if (!v) return false;
       if (looksLikeJunkAnswer(v)) {
@@ -1728,8 +1922,24 @@
       }
       if (target.radios) return D.fillRadioGroup(target, v);
       if (target.boxes) return D.fillCheckboxGroup(target, v);
-      if (target.el) return D.fillElement(target.el, v);
+      if (target.el) return fillHuman(target.el, v);
       return false;
+    }
+
+    /*
+     * Fill one control the way a person does: a real click into the box and the
+     * answer typed at human speed (detector.typeHuman), then — only if typing
+     * left the box empty — the normal instant fill. Every apply path goes
+     * through here, so a run on LinkedIn and a run on an unknown careers site
+     * produce the same event stream.
+     */
+    async function fillHuman(el, value) {
+      if (!el) return false;
+      const human = !settings || !settings.autopilot || settings.autopilot.humanize !== false;
+      if (D.fillElementAsync) {
+        return D.fillElementAsync(el, value, { human });
+      }
+      return D.fillElement(el, value);
     }
 
     const initialTargets = collectUnfilledTargets();
@@ -1753,7 +1963,7 @@
         options: D.getAvailableOptions(t),
       }));
 
-      const batchMessages = globalThis.PromptLib.buildBatchQuestionMessages(batchList, profile);
+      const batchMessages = globalThis.PromptLib.buildBatchQuestionMessages(batchList, profile, jobInfo);
       // Batch answers many questions in one JSON payload — the default small
       // max_tokens would truncate the JSON mid-array, losing later answers.
       const batchSettings = Object.assign({}, settings.llm, {
@@ -1780,7 +1990,7 @@
           if (!ans.value) { jafLog('skip', `AI batch: empty value for "${label}"`); continue; }
           if (globalThis.PromptLib.isNeedsInput(ans.value)) { jafLog('skip', `AI batch: NEEDS_INPUT for "${label}" — CV has no answer`); continue; }
           const val = String(ans.value).trim().replace(/^[\"']|[\"']$/g, '');
-          if (applyAiValue(target, val)) {
+          if (await applyAiValue(target, val)) {
             filled++;
             jafLog('ok', `AI batch: "${label}" ← "${String(val).slice(0, 60)}"`);
             await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value: val, source: 'ai' });
@@ -1827,7 +2037,7 @@
         if (!res || !res.ok) { jafLog('error', `AI pass 2: "${label}" request failed: ${String(res && res.error || 'no response').slice(0, 160)}`); continue; }
         const content = String(res.content || '').trim().replace(/^[\"']|[\"']$/g, '');
         if (globalThis.PromptLib.isNeedsInput(content)) { jafLog('skip', `AI pass 2: NEEDS_INPUT for "${label}"`); continue; }
-        if (applyAiValue(target, content)) {
+        if (await applyAiValue(target, content)) {
           filled++;
           jafLog('ok', `AI pass 2: "${label}" ← "${content.slice(0, 60)}"`);
           await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value: content, source: 'ai' });
@@ -1871,7 +2081,7 @@
         if (!res || !res.ok) { skipped++; jafLog('error', `AI pass 3: "${label}" request failed: ${String(res && res.error || 'no response').slice(0, 160)}`); continue; }
         const content = String(res.content || '').trim().replace(/^[\"']|[\"']$/g, '');
         if (globalThis.PromptLib.isNeedsInput(content)) { skipped++; jafLog('skip', `AI pass 3: NEEDS_INPUT for "${label}" — left for the user`); continue; }
-        if (applyAiValue(target, content)) {
+        if (await applyAiValue(target, content)) {
           filled++;
           jafLog('ok', `AI pass 3: "${label}" ← "${content.slice(0, 60)}"`);
           await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value: content, source: 'ai' });
@@ -2021,7 +2231,9 @@
           filledOne = D.fillCheckboxGroup(target, val);
           if (filledOne && settings.autofill.highlight) target.boxes.forEach((b) => D.highlight(b.el));
         } else if (target.el) {
-          filledOne = D.fillElement(target.el, val);
+          filledOne = await (D.fillElementAsync
+            ? D.fillElementAsync(target.el, val, { human: !settings || !settings.autopilot || settings.autopilot.humanize !== false })
+            : Promise.resolve(D.fillElement(target.el, val)));
           if (filledOne && settings.autofill.highlight) D.highlight(target.el);
         }
         if (filledOne) {
@@ -2335,6 +2547,16 @@
         // but do not scan, fill, learn, or observe the page.
         return;
       }
+      /*
+       * Automatic work is restricted to job pages (see jobPageHere). Everywhere
+       * else the page is left completely alone: no observer, no scan, no widget,
+       * no on-load fill. The message listener stays live above, so a press in the
+       * popup still works on this tab.
+       */
+      if (!activeHere()) {
+        jafLog('skip', `idle — ${idleReason()}`);
+        return;
+      }
       attachLearning();
 
       // Re-scan when the DOM changes (SPAs, multi-step forms).
@@ -2512,6 +2734,10 @@
          * Greenhouse form: 12 inputs on the page, "0 rows detected"). The top
          * document is the page the user is looking at. */
         if (!isTopFrame) return false;
+        if (isBlockedSite()) {
+          sendResponse({ ok: false, rows: [], error: 'blocked', reason: `${location.hostname || 'this site'} is on the block list` });
+          return false;
+        }
         (initReady || Promise.resolve()).then(() => {
           try { sendResponse(probeFields()); } catch (e) { sendResponse({ ok: false, error: (e && e.message) || String(e) }); }
         });
@@ -2557,24 +2783,29 @@
         });
         return true;
       case 'fill': {
+        /* An explicit press is the user's opt-in on this page. */
+        userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
           fillAll().then((n) => sendResponse({ filled: n, profileCount: profileValues().length }));
         });
         return true; // async
       }
       case 'ai-answer': {
+        userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
           answerQuestions().then((r) => sendResponse(r || {}));
         });
         return true; // async
       }
       case 'vision-assist': {
+        userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
           askVisionAssist().then((r) => sendResponse(r || {}));
         });
         return true; // async
       }
       case 'toggle-widget': {
+        userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
           if (widget) widget.toggle();
           else if (hasCandidates()) scan();
@@ -2583,6 +2814,7 @@
         return true;
       }
       case 'learn': {
+        userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
           learnAll().then((n) => sendResponse({ learned: n }));
         });
@@ -2595,6 +2827,11 @@
       /* Type the credentials the background read from the vault. The password
        * only ever travels from the vault to this one page. */
       case 'autofill-login': {
+        /* A blocked host never receives a credential, whatever the popup did. */
+        if (isBlockedSite()) {
+          sendResponse({ ok: false, error: 'blocked', reason: `${location.hostname || 'this site'} is on the block list` });
+          return false;
+        }
         const payload = (msg && msg.payload) || {};
         sendResponse(applyLogin(payload.credentials || {}, !!payload.submit));
         return false;

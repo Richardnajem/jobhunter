@@ -545,6 +545,17 @@
    * driver must know which open tab it can read a queue of postings from.
    */
   function isSearchResults(url) {
+    /*
+     * A results list does not need a board adapter. "…/jobs/", "…/careers/" and
+     * "…/vacancies" with nothing after them are the index pages every careers
+     * site has; a posting always has a slug or an id after that segment. Before
+     * this rule they counted as listings, so autopilot drove a whole list page,
+     * found a "Submit" in its navigation and reported "reached the final
+     * Submit" without one field filled (measured on bayt.com/en/uae/jobs/?page=10
+     * and talentmate.com/jobs).
+     */
+    const path = pathOf(url);
+    if (/\/(jobs?|careers?|vacanc(y|ies)|openings?|positions?|job-board|search)\/?$/i.test(path)) return true;
     const board = boardFor(url);
     if (!isJobBoard(url)) return false;
     return pathMatches(url, board.search || []);

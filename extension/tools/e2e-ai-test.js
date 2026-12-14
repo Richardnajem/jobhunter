@@ -227,7 +227,7 @@ async function main() {
     };
     // LLM enabled and pointed at the mock OpenAI-compatible endpoint.
     await evalIn(swConn, `(async () => {
-      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: true, provider: 'openai', endpoint: 'http://127.0.0.1:${PORT}/v1', model: 'mock-model', apiKey: 'test-key', temperature: 0.4, maxTokens: 900 }, blockedSites: [], widgetPos: null } });
+      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, jobPagesOnly: false, overwrite: false, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: true, provider: 'openai', endpoint: 'http://127.0.0.1:${PORT}/v1', model: 'mock-model', apiKey: 'test-key', temperature: 0.4, maxTokens: 900 }, blockedSites: [], widgetPos: null } });
       return true;
     })()`);
 

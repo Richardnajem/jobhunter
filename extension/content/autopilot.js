@@ -598,6 +598,14 @@
   function clickElement(el) {
     if (!el) return false;
     try { clickedLabels.set(el, controlLabelFor(el)); } catch (_) {}
+    /* One realistic click path for every control: pointer over → move → press →
+     * release → click, on a random point inside the button (detector.humanClick).
+     * A bare .click() skips the pointer events that React/Angular submit buttons
+     * and LinkedIn's Easy Apply wire their real handlers to. */
+    const D = globalThis.DetectorLib;
+    if (D && typeof D.humanClick === 'function') {
+      try { return D.humanClick(el); } catch (_) {}
+    }
     try {
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
     } catch (_) {}
@@ -702,6 +710,28 @@
 
   /* ------------------------------- page state ------------------------------- */
 
+  /*
+   * Keyword-based recognition for pages no board adapter knows: an employer's
+   * own careers site, an agency page, a small ATS. Cached briefly because
+   * pageKind/evidence call it repeatedly during a step wait.
+   */
+  let jobReadCache = { at: 0, url: '', value: null };
+  function keywordJob() {
+    try {
+      const JC = globalThis.JobContextLib;
+      if (!JC) return null;
+      const now = Date.now();
+      if (jobReadCache.value && jobReadCache.url === location.href && now - jobReadCache.at < 2000) {
+        return jobReadCache.value;
+      }
+      const job = JC.extractJobFromDocument(document, location.href);
+      jobReadCache = { at: now, url: location.href, value: job };
+      return job;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function pageKind() {
     const url = location.href;
     const counts = safeCounts();
@@ -712,6 +742,10 @@
     if (counts.total >= 3) return 'form';
     if (JB.isJobListing(url)) return 'listing';
     if (hasForm && counts.total > 0) return 'form';
+    /* No board, no URL match, no form — but the page reads like a posting
+     * ("Job description", "Responsibilities", "Apply now"…). */
+    const jc = keywordJob();
+    if (jc && jc.isJob) return 'listing';
     return 'unknown';
   }
 
@@ -744,6 +778,14 @@
       const ld = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
         .map((s) => s.textContent || '').join(' ');
       if (/"JobPosting"/i.test(ld)) found.push('JobPosting structured data');
+    } catch (_) {}
+
+    /* Keyword recognition: an unknown careers page that reads like a posting. */
+    try {
+      const jc = keywordJob();
+      if (jc && jc.isJob) {
+        found.push(`job wording on the page (${(jc.signals || []).slice(0, 3).join(', ')})`);
+      }
     } catch (_) {}
 
     /* An Apply control is the strongest DOM signal there is. */
@@ -795,6 +837,10 @@
       if (job && job.title) return job;
       const docJob = JB.jobFromDocument(document, url);
       if (docJob && docJob.title) return Object.assign(docJob, { url });
+      /* Unknown site: the keyword reader still finds the title and the body,
+       * so the description gate and the tracker have something real. */
+      const kwJob = keywordJob();
+      if (kwJob && kwJob.title) return Object.assign({}, kwJob, { url });
       return Object.assign(docJob || {}, { url, title: String(document.title || '').slice(0, 300) });
     } catch (_) {
       return { url, title: String(document.title || '').slice(0, 300), description: '' };
@@ -1185,12 +1231,40 @@
     return Object.assign({ ok: true }, status());
   }
 
+  /*
+   * A person reads a posting before applying — scrolls down through the
+   * description, pauses, then comes back to the top and clicks Apply. A run
+   * that clicks 700 ms after the page opened is the clearest sign of a script
+   * there is, and it also skips whatever lazy content the site renders on
+   * scroll (requirements often listed near the bottom).
+   */
+  async function readThePosting(ap) {
+    if (ap.humanize === false) return;
+    const doc = document.documentElement;
+    const height = Math.max(doc ? doc.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+    const view = window.innerHeight || 800;
+    if (height < view * 1.4) return;
+    pushStep('Reading the posting first', 'info');
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
+    await sleep(400 + Math.random() * 600);
+    const steps = Math.min(4, Math.max(2, Math.round(height / view) - 1));
+    for (let i = 1; i <= steps; i++) {
+      if (cancelRequested) return;
+      const top = Math.round((height - view) * (i / steps) * (0.6 + Math.random() * 0.4));
+      try { window.scrollTo({ top, behavior: 'smooth' }); } catch (_) {}
+      await sleep(700 + Math.random() * 1300);
+    }
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
+    await sleep(350 + Math.random() * 500);
+  }
+
   async function runApplyLoop(ap, mode) {
     const kind = pageKind();
     pushStep(`Page looks like: ${kind}`);
 
     if (kind !== 'form') {
       state.phase = 'find-apply';
+      await readThePosting(ap);
       /* Already sent? LinkedIn swaps the Apply button for "Applied 2 days
        * ago". Clicking there files a fake failure and wastes a run. */
       const already = detectAlreadyApplied();

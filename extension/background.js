@@ -2367,6 +2367,17 @@ extApi.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'job.delete':
       St.deleteJob(msg.id).then((jobs) => sendResponse({ ok: true, jobs }));
       return true;
+    /* A word-only CV copy for one posting (Settings → Resume → Tailor CV words).
+     * It lives on the job row, so the master CV and its file are untouched. */
+    case 'job.resume':
+      St.setJobResume(msg.id, msg.text || '').then((jobs) => sendResponse({ ok: true, jobs })).catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    /* What to fill on the page that is open now: the posting's own tail words. */
+    case 'job.tailored':
+      St.jobForUrl(msg.url || '')
+        .then((job) => sendResponse({ ok: true, resumeText: (job && job.resumeText) || '', title: (job && job.title) || '' }))
+        .catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
     case 'jobs.clear':
       St.clearJobs().then(() => sendResponse({ ok: true }));
       return true;

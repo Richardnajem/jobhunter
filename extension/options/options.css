@@ -604,3 +604,54 @@ label.cell input { width: 100%; padding: 6px; border: 1px solid #d1d5db; border-
   label.cell input { background: #1f2937; border-color: #4b5563; color: #e5e7eb; }
   .warn-note { background: #422006; color: #fbbf24; }
 }
+
+/* CV library (one saved CV per job category) */
+.cv-library { margin-top: 30px; padding-top: 10px; border-top: 1px solid #e5e7eb; }
+.cv-library #cv-variants:empty { display: none; }
+.cv-library .exp-card + .exp-card { margin-top: 10px; }
+.cv-library .cv-default-badge {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px;
+  background: #e0e7ff; color: #4338ca; font-size: 11px;
+}
+@media (prefers-color-scheme: dark) {
+  .cv-library { border-color: #374151; }
+  .cv-library .cv-default-badge { background: #312e81; color: #c7d2fe; }
+}
+
+/* ---------------- Tailor CV words (developer tool) ---------------- */
+
+.dev-chip {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.tailor-gaps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 10px;
+}
+
+.tailor-chip {
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
+  color: #111827;
+  border-radius: 11px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.tailor-chip:hover {
+  border-color: #4338ca;
+  color: #4338ca;
+}

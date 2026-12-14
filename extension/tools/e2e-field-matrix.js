@@ -445,7 +445,7 @@ async function main() {
       await chrome.storage.local.set({
         profile: ${JSON.stringify(PROFILE)},
         settings: {
-          autofill: { enabled: true, onLoad: true, overwrite: true, highlight: true, learn: true, autoAnswerAI: false },
+          autofill: { enabled: true, onLoad: true, jobPagesOnly: false, overwrite: true, highlight: true, learn: true, autoAnswerAI: false },
           llm: { enabled: false },
           blockedSites: [], widgetPos: null
         }

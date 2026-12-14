@@ -84,7 +84,7 @@ async function main() {
       resumeText: 'Richard Najem — Senior Operations & Admin Specialist. Dear Hiring Manager, I bring 6+ years of experience.',
     };
     await evalIn(swConn, `(async () => {
-      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, overwrite: true, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null } });
+      await chrome.storage.local.set({ profile: ${JSON.stringify(PROFILE)}, settings: { autofill: { enabled: true, onLoad: true, jobPagesOnly: false, overwrite: true, highlight: true, learn: true, autoAnswerAI: false }, llm: { enabled: false }, blockedSites: [], widgetPos: null } });
       return true;
     })()`);
     const url = `http://127.0.0.1:${SITE_PORT}/${fixtureFile}`;

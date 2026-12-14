@@ -79,6 +79,79 @@
         Tip: the AI only reads the first ~6,000 characters, so put the important
         stuff (contact, skills, recent roles) at the top.
       </p>
+
+      <div class="cv-library">
+        <h2>My CVs — one per job category</h2>
+        <p class="hint">
+          JobHunter reads the job page (title, description and keywords), works out the
+          job's field, and attaches the CV whose category or keywords match best. The
+          resume above is used when nothing matches.
+        </p>
+        <div id="cv-variants"></div>
+
+        <div class="exp-card">
+          <div class="row">
+            <input id="cvv-name" placeholder="CV name, e.g. Sales CV">
+            <select id="cvv-category"></select>
+          </div>
+          <div class="row">
+            <input id="cvv-keywords" placeholder="Extra keywords, comma separated (e.g. b2b, key account)">
+          </div>
+          <div class="row">
+            <button id="cvv-file-btn" class="mini-btn">Choose CV file…</button>
+            <input id="cvv-file" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" hidden>
+            <span id="cvv-file-meta" class="status"></span>
+          </div>
+          <textarea id="cvv-text" rows="4" placeholder="…or paste this CV's text. A PDF file alone is enough for upload forms."></textarea>
+          <div class="card-actions">
+            <button id="cvv-add" class="primary-btn">Add CV</button>
+            <span id="cvv-status" class="status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="cv-library">
+        <h2>Tailor CV words for one job <span class="dev-chip">developer tool</span></h2>
+        <p class="hint" id="tw-note">
+          Change only the words. This tool writes plain text, so it cannot change a font, a
+          heading, a colour, a bullet, a spacing or a page layout — your CV's design is never
+          touched. The words are used for the site's "paste your resume" boxes on that one
+          posting; the CV file you uploaded is still the file that gets attached.
+        </p>
+        <div class="row">
+          <label for="tw-source">Start from</label>
+          <select id="tw-source"></select>
+          <span id="tw-source-note" class="status"></span>
+        </div>
+        <div class="row">
+          <label for="tw-job">Save the words for</label>
+          <select id="tw-job"></select>
+          <button id="tw-refresh" class="mini-btn" type="button">↻ Reload postings</button>
+        </div>
+        <div class="form-row">
+          <label for="tw-posting">Posting text (optional — paste the advert to see the words it uses)</label>
+          <textarea id="tw-posting" rows="4" placeholder="Paste the job description here…"></textarea>
+        </div>
+        <div class="row">
+          <button id="tw-gaps" class="mini-btn" type="button">Show words the posting uses and my CV does not</button>
+          <span id="tw-gap-note" class="status"></span>
+        </div>
+        <div id="tw-gap-list" class="tailor-gaps"></div>
+        <div class="row">
+          <input id="tw-from" placeholder="word to change (e.g. sales)">
+          <input id="tw-to" placeholder="new word (e.g. account management)">
+          <button id="tw-replace" class="mini-btn" type="button">Change the word</button>
+          <button id="tw-undo" class="mini-btn" type="button">Undo last change</button>
+        </div>
+        <div class="row">
+          <button id="tw-save-job" class="primary-btn" type="button">Save the words for this job</button>
+          <button id="tw-save-cv" class="mini-btn" type="button">Add as a new CV</button>
+          <button id="tw-download" class="mini-btn" type="button">Download .txt</button>
+          <span id="tw-status" class="status"></span>
+        </div>
+        <p class="hint sub-hint" id="tw-count"></p>
+        <textarea id="tw-text" rows="14" spellcheck="false" placeholder="The words of the CV you picked appear here. Edit them, or change a word with the boxes above."></textarea>
+      </div>
     </section>
 
     <!-- ======================= TRACKER TAB ======================= -->
@@ -210,6 +283,16 @@
         <label><input id="af-onload" type="checkbox"> Auto-fill fields when a form is detected</label>
       </div>
       <div class="form-row check">
+        <label><input id="af-autotailor" type="checkbox"> Tailor the CV words for each posting automatically</label>
+        <span class="sub">Adds one “Highlights for this role” line at the top of the CV text, using only words
+          your CV already contains. The CV file and its design stay as they are.</span>
+      </div>
+      <div class="form-row check">
+        <label><input id="af-jobpages" type="checkbox"> Run only on job pages (recommended)</label>
+        <span class="sub">LinkedIn, the job boards and any page that reads like a posting. When off, it also
+          fills ordinary forms on any site. A site on the block list below is never touched either way.</span>
+      </div>
+      <div class="form-row check">
         <label><input id="af-overwrite" type="checkbox"> Overwrite fields that already have a value</label>
       </div>
       <div class="form-row check">
@@ -318,6 +401,9 @@
       </div>
       <div class="form-row">
         <label><input id="ap-sensitive" type="checkbox"> Never touch passwords / SSN / payment / agreement fields</label>
+      </div>
+      <div class="form-row">
+        <label><input id="ap-humanize" type="checkbox"> Act like a person: read the posting first, click and type at human speed</label>
       </div>
       <div class="form-row">
         <label for="ap-dmin">Delay between actions (ms)</label>
@@ -549,6 +635,8 @@
   <script src="../lib/storage.js"></script>
   <script src="../lib/models.js"></script>
   <script src="../lib/jobboards.js"></script>
+  <script src="../lib/jobcontext.js"></script>
+  <script src="../lib/tailor.js"></script>
   <script src="../lib/matching.js"></script>
   <script src="../lib/searchurl.js"></script>
   <script src="../lib/learning.js"></script>

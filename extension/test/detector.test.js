@@ -539,3 +539,21 @@ test('resolveProfileValue: nationality falls back to country, never to the work-
   assert.equal(D.resolveProfileValue('nationality', { basics: { country: 'United Arab Emirates' } }), 'United Arab Emirates');
   assert.equal(D.resolveProfileValue('nationality', { basics: { citizenship: 'Yes' } }), '');
 });
+
+/* Human typing: which controls are typed into, and which keep the instant
+ * fill. Getting this wrong is costly in both directions — typing into a
+ * calendar or a number spinner takes longer and can fail, and an instant
+ * paste into a textarea looks like a script. */
+test('isTypeable: only plain text boxes are typed into', () => {
+  const el = (tagName, extra) => Object.assign({ tagName, type: 'text', readOnly: false, disabled: false }, extra || {});
+  assert.equal(D.isTypeable(el('INPUT')), true);
+  assert.equal(D.isTypeable(el('INPUT', { type: 'email' })), true);
+  assert.equal(D.isTypeable(el('INPUT', { type: 'tel' })), true);
+  assert.equal(D.isTypeable(el('TEXTAREA')), true);
+  assert.equal(D.isTypeable(el('INPUT', { type: 'number' })), false);
+  assert.equal(D.isTypeable(el('INPUT', { type: 'date' })), false);
+  assert.equal(D.isTypeable(el('SELECT')), false);
+  assert.equal(D.isTypeable(el('INPUT', { readOnly: true })), false);
+  assert.equal(D.isTypeable(el('INPUT', { disabled: true })), false);
+  assert.equal(D.isTypeable(null), false);
+});

@@ -63,6 +63,7 @@ globalThis.jafContentScriptFiles = function jafContentScriptFiles() {
     'lib/prompt.js',
     'lib/models.js',
     'lib/jobboards.js',
+    'lib/jobcontext.js',
     'lib/learning.js',
     'content/detector.js',
     'content/widget.js',

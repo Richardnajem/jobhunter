@@ -198,6 +198,7 @@
     $('ap-answer').checked = ap.answerQuestions !== false;
     $('ap-vision').checked = ap.visionFallback !== false;
     $('ap-sensitive').checked = ap.skipSensitive !== false;
+    $('ap-humanize').checked = ap.humanize !== false;
     $('ap-dmin').value = ap.delayMinMs == null ? 700 : ap.delayMinMs;
     $('ap-dmax').value = ap.delayMaxMs == null ? 2200 : ap.delayMaxMs;
     $('ap-maxsteps').value = ap.maxSteps == null ? 12 : ap.maxSteps;
@@ -372,6 +373,7 @@
         answerQuestions: $('ap-answer').checked,
         visionFallback: $('ap-vision').checked,
         skipSensitive: $('ap-sensitive').checked,
+        humanize: $('ap-humanize').checked,
         delayMinMs: Number($('ap-dmin').value) || 0,
         delayMaxMs: Number($('ap-dmax').value) || 0,
         maxSteps: Number($('ap-maxsteps').value) || 12,

@@ -117,6 +117,70 @@ try {
   console.error('FAIL runtime references', e.message);
 }
 
+/*
+ * The restriction audit.
+ *
+ * Two promises this extension makes, and the reason this walk exists:
+ *
+ *  1. "Never run on these sites" means never — on every action, in every future
+ *     version. A new action that forgets `blockedHere()` runs where the user
+ *     said not to, and that is invisible until it happens on a real site.
+ *  2. Automatic work happens only on a job page (LinkedIn, a board, a posting).
+ *     A new automatic pass that forgets `activeHere()` fills a webmail box.
+ *
+ * So the gates are asserted here, by name, over the shipped source. Move a gate
+ * and this fails with the file and the fix instead of shipping quietly.
+ */
+function bodyOf(src, name) {
+  const at = src.indexOf(`function ${name}(`);
+  if (at === -1) return '';
+  const rest = src.slice(at + 1);
+  const next = rest.search(/\n(?: {2})?(?:async )?function [A-Za-z]/);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+const BLOCK_GATE = /blockedHere\(\)|isBlockedSite\(\)/;
+const RESTRICTION_RULES = [
+  /* Every content-script action that writes to the page. */
+  { file: 'content/content.js', fn: 'fillAll', need: [BLOCK_GATE], why: 'fill must refuse a blocked site' },
+  { file: 'content/content.js', fn: 'answerQuestions', need: [BLOCK_GATE], why: 'AI answers must refuse a blocked site' },
+  { file: 'content/content.js', fn: 'askVisionAssist', need: [BLOCK_GATE], why: 'vision assist must refuse a blocked site' },
+  { file: 'content/content.js', fn: 'learnAll', need: [BLOCK_GATE], why: 'learning must refuse a blocked site' },
+  /* Automatic work must also require a job page. */
+  { file: 'content/content.js', fn: 'init', need: [/activeHere\(\)/], why: 'the automatic pass (scan, on-load fill, observer) must require a job page' },
+  { file: 'content/content.js', fn: 'renderMerged', need: [BLOCK_GATE, /activeHere\(\)/], why: 'the on-page widget must not appear on a blocked page or a non-job page' },
+  { file: 'content/content.js', fn: 'jobPageHere', need: [/isJobListing|isSearchResults/], why: 'job-page recognition must consult the board registry' },
+  { file: 'content/autopilot.js', fn: 'start', need: [/blockedSites/], why: 'autopilot must refuse a blocked site before anything else' },
+  { file: 'background.js', fn: 'tabEligibility', need: [/blockedSites/], why: 'the run queue must refuse a blocked site' },
+];
+
+try {
+  for (const rule of RESTRICTION_RULES) {
+    const body = bodyOf(fs.readFileSync(path.join(ROOT, rule.file), 'utf8'), rule.fn);
+    if (!body) {
+      failed = true;
+      console.error(`FAIL restriction audit: ${rule.file} has no function ${rule.fn}()`);
+      continue;
+    }
+    for (const need of rule.need) {
+      if (!need.test(body)) {
+        failed = true;
+        console.error(`FAIL restriction audit: ${rule.file} ${rule.fn}() does not check ${need} — ${rule.why}`);
+      }
+    }
+  }
+  /* The restriction itself must stay on by default. */
+  const storage = fs.readFileSync(path.join(ROOT, 'lib/storage.js'), 'utf8');
+  if (!/jobPagesOnly:\s*true/.test(storage)) {
+    failed = true;
+    console.error('FAIL restriction audit: lib/storage.js no longer defaults autofill.jobPagesOnly to true');
+  }
+  console.log(`ok   restriction audit (${RESTRICTION_RULES.length} gates)`);
+} catch (e) {
+  failed = true;
+  console.error('FAIL restriction audit', e.message);
+}
+
 if (failed) {
   console.error('\nChecks failed.');
   process.exit(1);

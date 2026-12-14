@@ -168,6 +168,20 @@ function render(counts, settings) {
   document.getElementById('c-unk').textContent = counts.unknown;
   document.getElementById('page-status').textContent =
     `Found ${counts.total} field${counts.total === 1 ? '' : 's'} on this page`;
+  /* Say out loud when the extension is deliberately idle here. "It did not
+   * run" must never be a mystery, and "it ran somewhere I did not want" must
+   * never happen silently. */
+  if (counts.siteBlocked) {
+    document.getElementById('page-status').textContent =
+      'This site is on your block list — JobHunter does nothing here. Press “Run on this site again” to allow it.';
+  } else if (counts.jobPage === false && counts.restricted) {
+    document.getElementById('page-status').textContent =
+      'Not a job page — JobHunter stays idle here. Press “Autofill this page” to use it on this page anyway.';
+  } else if (counts.cv) {
+    /* Which CV this posting gets, and whether its words were tailored for it. */
+    const status = document.getElementById('page-status');
+    status.textContent += ` · CV: ${counts.cv}${counts.tailored ? ` (${counts.tailored})` : ''}`;
+  }
 
   const aiStatus = document.getElementById('ai-status');
   if (!counts.llmConfigured) {
@@ -272,10 +286,18 @@ function wireStaticUI() {
     if (!host) return;
     if (isSiteBlocked(settings)) {
       // Unblock: drop exact and subdomain matches for this host
+      /* Remove the entries that actually cover THIS host, by the same rule the
+       * matcher uses — a plain substring test also removed innocent entries
+       * (unblocking "app.example.com" dropped a saved "apply.workable.com"). */
       settings.blockedSites = settings.blockedSites.filter(
         (b) => {
-          const blk = String(b).trim().toLowerCase();
-          return blk && !(host === blk || host.endsWith('.' + blk) || host.includes(blk));
+          const blk = String(b).trim().toLowerCase()
+            .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+            .split('/')[0].split('?')[0].split('#')[0].split(':')[0]
+            .replace(/^www\./, '');
+          if (!blk) return false;
+          if (globalThis.jafBlockedHostMatch) return !globalThis.jafBlockedHostMatch(host, [blk]);
+          return !(host === blk || host.endsWith('.' + blk));
         }
       );
     } else {

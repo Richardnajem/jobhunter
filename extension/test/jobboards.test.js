@@ -191,8 +191,18 @@ test('isSearchResults tells a results list from one posting', () => {
   assert.equal(JB.isSearchResults('https://www.linkedin.com/jobs/collections/recommended/?currentJobId=1'), true);
   assert.equal(JB.isSearchResults('https://www.linkedin.com/jobs/view/4012345678/'), false);
   assert.equal(JB.isSearchResults('https://www.linkedin.com/feed/'), false);
-  assert.equal(JB.isSearchResults('https://example.com/jobs/search'), false, 'unknown hosts never count');
+  assert.equal(JB.isSearchResults('https://example.com/jobs/search'), true, 'a bare /jobs/ or /search index is a list on any host');
   assert.equal(JB.isSearchResults(''), false);
+  /* Index pages with nothing after the segment are lists even without an
+   * adapter: measured live on bayt.com/en/uae/jobs/?page=10 and
+   * talentmate.com/jobs, which autopilot used to drive as if one posting. */
+  assert.equal(JB.isSearchResults('https://www.bayt.com/en/uae/jobs/?page=10'), true);
+  assert.equal(JB.isSearchResults('https://www.talentmate.com/jobs'), true);
+  assert.equal(JB.isSearchResults('https://www.dmgevents.com/careers/'), true);
+  /* A posting keeps its slug/id, so it is still one job. */
+  assert.equal(JB.isSearchResults('https://www.bayt.com/en/uae/jobs/sales-manager-1234567/'), false);
+  assert.equal(JB.isSearchResults('https://job-boards.greenhouse.io/careem/jobs/8873949002'), false);
+  assert.equal(JB.isSearchResults('https://infinox.bamboohr.com/careers/73'), false);
 });
 
 test('jobsFromSearchDocument reads every card with its badges and canonical URL', () => {

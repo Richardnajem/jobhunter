@@ -22,6 +22,25 @@
     return t.slice(0, RESUME_CHARS_MAX) + '\n[resume truncated]';
   }
 
+  /*
+   * The posting the form belongs to. lib/jobcontext.js analyzes the page; this
+   * turns the result into a short block for the prompt so answers can be
+   * tailored to the role without inventing anything the CV does not say.
+   */
+  function buildJobContext(job) {
+    if (!job || (!job.title && !job.description)) return '';
+    const lines = [];
+    if (job.title) lines.push(`Job title: ${String(job.title).slice(0, 200)}`);
+    if (job.company) lines.push(`Company: ${String(job.company).slice(0, 160)}`);
+    if (job.location) lines.push(`Location: ${String(job.location).slice(0, 160)}`);
+    if (job.category && job.category !== 'any') lines.push(`Job field: ${String(job.category).replace(/-/g, ' ')}`);
+    if (job.description) {
+      lines.push('Job description (excerpt):');
+      lines.push(String(job.description).replace(/\s+/g, ' ').slice(0, 2500));
+    }
+    return lines.join('\n');
+  }
+
   /** Serialize the profile into a readable fact sheet for the LLM. */
   function buildProfileContext(profile) {
     const b = (profile && profile.basics) || {};
@@ -86,12 +105,14 @@
    * Build chat messages (system + user) for answering `question` using the
    * profile. `similarAnswers` = previous memory answers to similar questions.
    */
-  function buildQuestionMessages(question, profile, similarAnswers) {
+  function buildQuestionMessages(question, profile, similarAnswers, job) {
     const context = buildProfileContext(profile);
+    const jobContext = buildJobContext(job);
     const system = [
       'You are helping a job applicant fill out an online application form.',
       'Write concise, professional answers in the FIRST PERSON, as if the applicant is typing them.',
       'Use ONLY facts present in the CV/profile provided below. Never invent employers, titles, dates, degrees, skills, salaries, or numbers.',
+      'A job posting is provided too. Use it to decide WHICH real experience to highlight and to match the role\'s wording, never as a source of new facts about the applicant.',
       'When asked about years of experience in a field or skill (such as B2B sales, SaaS, operations, client solutions, or technology), calculate the total cumulative years by analyzing the roles, start/end dates, and job descriptions in the CV.',
       'When asked about location, residency, or work authorization (e.g. "Are you currently based in UAE?"), cross-reference the applicant\'s current location and employment details (e.g. Abu Dhabi, UAE -> Yes, based in UAE).',
       'When asked about availability or joining (e.g. "Can you join immediately?"), check the applicant\'s availability/notice period (e.g. Immediately -> Yes, I can join immediately).',
@@ -102,7 +123,9 @@
       'Never mention that you are an AI or a language model.',
     ].join('\n');
 
-    let user = `My CV/profile:\n\n${context || '(no profile saved yet — say what information is missing)'}\n\nJob application question:\n"${question}"\n\nWrite my answer as I would type it into the form.`;
+    let user = `My CV/profile:\n\n${context || '(no profile saved yet — say what information is missing)'}`;
+    if (jobContext) user += `\n\nThe job I am applying for:\n${jobContext}`;
+    user += `\n\nJob application question:\n"${question}"\n\nWrite my answer as I would type it into the form.`;
     if (Array.isArray(similarAnswers) && similarAnswers.length) {
       user +=
         '\n\nI previously answered a similar question like this (use it as a starting point and improve it with my CV):\n' +
@@ -120,8 +143,9 @@
   /**
    * Build messages for answering multiple form questions in a single fast batch request.
    */
-  function buildBatchQuestionMessages(questions, profile) {
+  function buildBatchQuestionMessages(questions, profile, job) {
     const context = buildProfileContext(profile);
+    const jobContext = buildJobContext(job);
     const name = (profile && profile.basics && (profile.basics.fullName || [profile.basics.firstName, profile.basics.lastName].filter(Boolean).join(' '))) || 'the applicant';
     const qList = (questions || []).map((q, idx) => {
       const opts = (q.options && q.options.length) ? ` (Options: ${q.options.join(', ')})` : '';
@@ -131,6 +155,7 @@
     const system = [
       'You are helping a job applicant fill out an online application form.',
       `Candidate: ${name}. Ground EVERY answer strictly in the CV/profile facts below — never invent employers, titles, dates, degrees, skills, salaries, or numbers.`,
+      'The job posting below says what this role needs. Use it to choose which real experience to mention and to match the role, never to add facts.',
       'Answer EVERY question in the FIRST PERSON ("I"), as the applicant would type it.',
       'Field-type rules:',
       '- Yes/No or boolean questions (including checkboxes): reply exactly "Yes" or "No" — capitalized, one word. Deduce the truthful answer from the CV facts (e.g. located in Abu Dhabi + "based in UAE?" → "Yes"; 6+ years experience + "at least 3 years?" → "Yes"). Reply "Yes" only when the CV clearly supports it.',
@@ -154,6 +179,7 @@
     const user = [
       'My CV/profile:',
       context || '(no profile saved)',
+      ...(jobContext ? ['', 'The job I am applying for:', jobContext] : []),
       '',
       'Application Questions to answer:',
       qList,
@@ -237,8 +263,9 @@
    * Build messages for choice/dropdown/radio questions where options are provided.
    * Prompts the AI to pick the most truthful option matching the CV facts.
    */
-  function buildChoiceQuestionMessages(question, options, profile) {
+  function buildChoiceQuestionMessages(question, options, profile, job) {
     const context = buildProfileContext(profile);
+    const jobContext = buildJobContext(job);
     const optsList = (options || []).map((o, idx) => `${idx + 1}. ${o}`).join('\n');
     const system = [
       'You are helping a job applicant choose the correct option for a multiple-choice question or dropdown on a job application form.',
@@ -252,6 +279,7 @@
     const user = [
       'My CV/profile:',
       context || '(no profile saved yet)',
+      ...(jobContext ? ['', 'The job I am applying for:', jobContext] : []),
       '',
       `Question: "${question}"`,
       '',
@@ -270,8 +298,9 @@
   /**
    * Build messages to generate a tailored, professional cover letter based on the CV.
    */
-  function buildCoverLetterPrompt(jobTitle, company, profile) {
+  function buildCoverLetterPrompt(jobTitle, company, profile, job) {
     const context = buildProfileContext(profile);
+    const jobContext = buildJobContext(job);
     const role = String(jobTitle || 'this position').trim();
     const comp = String(company || 'your organization').trim();
 
@@ -294,6 +323,7 @@
       '',
       `Position applying for: ${role}`,
       `Company name: ${comp}`,
+      ...(jobContext ? ['', 'The job posting:', jobContext] : []),
       '',
       'Please write a tailored, professional cover letter for this position based strictly on my CV facts.',
     ].join('\n');

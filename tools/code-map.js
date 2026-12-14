@@ -26,6 +26,10 @@ const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'release', 'venv', '.venv',
   'opera-profile', 'opera-gx-profile', '__pycache__', 'assets', 'icons',
   'screenshots', 'demo',
+  // tmp/ is git-ignored scratch space (live probes, release notes, harnesses),
+  // so indexing it made `npm run verify` fail whenever a local file was added
+  // there - on a clean clone the same map could not be reproduced.
+  'tmp',
 ]);
 const SKIP_FILES = /(^|[-.])(min|bundle)\.js$|package-lock\.json$/;
 

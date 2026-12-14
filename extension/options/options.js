@@ -46,7 +46,10 @@ async function load() {
   renderAISettings();
   renderAutofillSettings();
   renderMemoryCount();
+  initCvLibrary();
   renderResume();
+  renderCvLibrary();
+  initTailorTool();
   renderTracker();
   renderStorageHealth().catch(() => {});
 }
@@ -639,6 +642,8 @@ function renderAutofillSettings() {
   $('af-enabled').checked = a.enabled !== false;
   $('af-disabled-hint').hidden = a.enabled !== false;
   $('af-onload').checked = a.enabled !== false && a.onLoad !== false;
+  $('af-jobpages').checked = a.jobPagesOnly !== false; // on unless the user turned it off
+  $('af-autotailor').checked = a.autoTailor !== false;
   $('af-overwrite').checked = a.enabled !== false && !!a.overwrite;
   $('af-highlight').checked = a.enabled !== false && a.highlight !== false;
   $('af-learn').checked = a.enabled !== false && a.learn !== false;
@@ -650,6 +655,8 @@ function bindAutofillSettings() {
     settings.autofill.enabled = $('af-enabled').checked;
     const on = settings.autofill.enabled;
     settings.autofill.onLoad = on && $('af-onload').checked;
+    settings.autofill.jobPagesOnly = $('af-jobpages').checked;
+    settings.autofill.autoTailor = $('af-autotailor').checked;
     settings.autofill.overwrite = on && $('af-overwrite').checked;
     settings.autofill.highlight = on && $('af-highlight').checked;
     settings.autofill.learn = on && $('af-learn').checked;
@@ -661,6 +668,8 @@ function bindAutofillSettings() {
     const on = $('af-enabled').checked;
     $('af-disabled-hint').hidden = on;
     $('af-onload').disabled = !on;
+    $('af-jobpages').disabled = !on;
+    $('af-autotailor').disabled = !on;
     $('af-overwrite').disabled = !on;
     $('af-highlight').disabled = !on;
     $('af-learn').disabled = !on;
@@ -924,6 +933,382 @@ $('resume-clear').addEventListener('click', async () => {
   renderResume();
   flashStatus('resume-status', 'Resume removed');
 });
+
+/* ---------------------- CV library (one per job category) ---------------------- */
+/*
+ * Several CVs, each with a category and optional keywords. On a job page the
+ * extension analyzes the posting (lib/jobcontext.js) and attaches the best
+ * match; the main resume above is the fallback.
+ */
+
+let pendingCvFile = null;
+
+function cvCategoryOptions() {
+  const JC = globalThis.JobContextLib;
+  const ids = JC && JC.CATEGORIES ? Object.keys(JC.CATEGORIES) : ['operations', 'sales', 'any'];
+  return ['any'].concat(ids.filter((id) => id !== 'any'));
+}
+
+function cvCategoryLabel(id) {
+  if (!id || id === 'any') return 'Any field';
+  return id.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function initCvLibrary() {
+  const sel = $('cvv-category');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const id of cvCategoryOptions()) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = cvCategoryLabel(id);
+    sel.appendChild(opt);
+  }
+}
+
+async function fileToBase64(file) {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function renderCvLibrary() {
+  const host = $('cv-variants');
+  if (!host || !profile) return;
+  profile.cvVariants = profile.cvVariants || [];
+  host.innerHTML = '';
+  if (!profile.cvVariants.length) {
+    const note = document.createElement('p');
+    note.className = 'empty-note';
+    note.textContent = 'No extra CVs yet — the main resume is used for every job.';
+    host.appendChild(note);
+    return;
+  }
+  profile.cvVariants.forEach((variant, index) => host.appendChild(cvVariantCard(variant, index)));
+}
+
+function cvVariantCard(variant, index) {
+  const card = document.createElement('div');
+  card.className = 'exp-card';
+
+  const row1 = document.createElement('div');
+  row1.className = 'row';
+  const name = document.createElement('input');
+  name.value = variant.name || '';
+  name.placeholder = 'CV name';
+  name.addEventListener('input', () => { variant.name = name.value; saveProfileSoon(); });
+  const category = document.createElement('select');
+  for (const id of cvCategoryOptions()) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = cvCategoryLabel(id);
+    category.appendChild(opt);
+  }
+  category.value = variant.category || 'any';
+  category.addEventListener('change', () => { variant.category = category.value; saveProfileSoon(); });
+  row1.appendChild(name);
+  row1.appendChild(category);
+
+  const row2 = document.createElement('div');
+  row2.className = 'row';
+  const keywords = document.createElement('input');
+  keywords.value = Array.isArray(variant.keywords) ? variant.keywords.join(', ') : String(variant.keywords || '');
+  keywords.placeholder = 'Extra keywords, comma separated';
+  keywords.addEventListener('input', () => {
+    variant.keywords = keywords.value.split(',').map((k) => k.trim()).filter(Boolean);
+    saveProfileSoon();
+  });
+  row2.appendChild(keywords);
+
+  const meta = document.createElement('div');
+  meta.className = 'row';
+  const fileText = document.createElement('span');
+  fileText.className = 'status';
+  fileText.textContent = variant.resumeFile && variant.resumeFile.name
+    ? variant.resumeFile.name
+    : variant.resumeText ? 'CV text saved' : 'No CV file or text';
+  if (variant.isDefault) {
+    const badge = document.createElement('span');
+    badge.className = 'cv-default-badge';
+    badge.textContent = 'default';
+    fileText.appendChild(badge);
+  }
+  meta.appendChild(fileText);
+
+  const actions = document.createElement('div');
+  actions.className = 'card-actions';
+  if (!variant.isDefault) {
+    const defBtn = document.createElement('button');
+    defBtn.className = 'mini-btn';
+    defBtn.textContent = 'Make default';
+    defBtn.addEventListener('click', async () => {
+      profile.cvVariants.forEach((v) => { v.isDefault = v === variant; });
+      await St.setProfile(profile);
+      renderCvLibrary();
+    });
+    actions.appendChild(defBtn);
+  }
+  const remove = document.createElement('button');
+  remove.className = 'mini-btn danger';
+  remove.textContent = 'Remove';
+  remove.addEventListener('click', async () => {
+    if (!confirm(`Remove the CV "${variant.name || 'unnamed'}"?`)) return;
+    profile.cvVariants.splice(index, 1);
+    await St.setProfile(profile);
+    renderCvLibrary();
+  });
+  actions.appendChild(remove);
+
+  card.appendChild(row1);
+  card.appendChild(row2);
+  card.appendChild(meta);
+  card.appendChild(actions);
+  return card;
+}
+
+$('cvv-file-btn').addEventListener('click', () => $('cvv-file').click());
+
+$('cvv-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const text = await readFileAsText(file);
+    const base64 = await fileToBase64(file).catch(() => null);
+    pendingCvFile = { name: file.name, size: file.size, type: file.type || 'application/pdf', text, base64 };
+    $('cvv-file-meta').textContent = `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+  } catch (err) {
+    pendingCvFile = null;
+    flashStatus('cvv-status', 'Could not read file: ' + err.message, 'err');
+  }
+});
+
+$('cvv-add').addEventListener('click', async () => {
+  const name = $('cvv-name').value.trim();
+  const category = $('cvv-category').value || 'any';
+  const keywords = $('cvv-keywords').value.split(',').map((k) => k.trim()).filter(Boolean);
+  const text = $('cvv-text').value.trim();
+  const file = pendingCvFile;
+  if (!name) { flashStatus('cvv-status', 'Give this CV a name first', 'err'); return; }
+  if (!text && !file) { flashStatus('cvv-status', 'Add a CV file or paste its text', 'err'); return; }
+
+  profile.cvVariants = profile.cvVariants || [];
+  const variant = {
+    id: 'cv-' + Date.now().toString(36),
+    name,
+    category,
+    keywords,
+    isDefault: profile.cvVariants.length === 0,
+    addedAt: Date.now(),
+  };
+  if (text) variant.resumeText = text;
+  if (file) {
+    variant.resumeFile = {
+      name: file.name,
+      type: file.type,
+      base64: file.base64 || undefined,
+      size: file.size,
+    };
+    variant.resumeMeta = { name: file.name, size: file.size, addedAt: Date.now() };
+  }
+  profile.cvVariants.push(variant);
+  await St.setProfile(profile);
+
+  $('cvv-name').value = '';
+  $('cvv-keywords').value = '';
+  $('cvv-text').value = '';
+  $('cvv-file-meta').textContent = '';
+  pendingCvFile = null;
+  renderCvLibrary();
+  flashStatus('cvv-status', 'CV added ✓');
+});
+
+/* ------------------ Tailor CV words for one job (developer tool) ------------------ */
+/*
+ * The words of a CV, never its design.
+ *
+ * The tool edits plain text (lib/tailor.js has no formatting at all), so a font,
+ * a heading, a bullet or a page layout cannot be changed from here — the file the
+ * user uploaded keeps its design and is still the file that gets attached. The
+ * result is saved on ONE posting (job.resume), so the master CV stays as it is.
+ */
+
+let twUndo = [];
+let twJobs = [];
+
+function twVariantIndex(id) {
+  return (profile.cvVariants || []).findIndex((v, i) => (v.id || 'cv' + i) === id);
+}
+
+function twSourceText(id) {
+  if (!id || id === 'main') return String(profile.resumeText || '');
+  const i = twVariantIndex(id);
+  return i === -1 ? '' : String(profile.cvVariants[i].resumeText || '');
+}
+
+function renderTwSources() {
+  const sel = $('tw-source');
+  if (!sel) return;
+  const keep = sel.value;
+  sel.innerHTML = '';
+  const options = [{ id: 'main', name: 'Main resume' }];
+  (profile.cvVariants || []).forEach((v, i) => options.push({ id: v.id || 'cv' + i, name: v.name || 'unnamed CV' }));
+  for (const opt of options) {
+    const o = document.createElement('option');
+    o.value = opt.id;
+    o.textContent = opt.name;
+    sel.appendChild(o);
+  }
+  if (keep && options.some((o) => o.id === keep)) sel.value = keep;
+}
+
+function twRefreshCount(extra) {
+  const text = $('tw-text').value || '';
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  $('tw-count').textContent = `${text.length} characters · ${words} words` + (extra ? ` · ${extra}` : '');
+}
+
+function twLoadSource() {
+  const text = twSourceText($('tw-source').value);
+  twUndo = [];
+  $('tw-text').value = text;
+  twRefreshCount();
+  $('tw-source-note').textContent = text ? '' : 'That CV has no text saved — paste it, or add it in My CVs above.';
+}
+
+async function twLoadJobs() {
+  const jobs = await St.getJobs();
+  twJobs = Array.isArray(jobs) ? jobs.slice(0, 80) : [];
+  const sel = $('tw-job');
+  if (!sel) return;
+  sel.innerHTML = '';
+  if (!twJobs.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = 'No saved postings yet — open a job page and run “Read all tabs”';
+    sel.appendChild(o);
+    return;
+  }
+  for (const job of twJobs) {
+    const o = document.createElement('option');
+    o.value = job.id;
+    o.textContent = [job.title || 'Untitled role', job.company || job.host || ''].filter(Boolean).join(' — ').slice(0, 120);
+    sel.appendChild(o);
+  }
+}
+
+function renderGapChips(gaps) {
+  const host = $('tw-gap-list');
+  host.innerHTML = '';
+  if (!gaps.length) {
+    const p = document.createElement('span');
+    p.className = 'status';
+    p.textContent = 'No missing words found.';
+    host.appendChild(p);
+    return;
+  }
+  for (const gap of gaps) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tailor-chip';
+    chip.textContent = `${gap.word}${gap.count > 1 ? ' ×' + gap.count : ''}`;
+    chip.title = 'Put this word in the “word to change” box';
+    chip.addEventListener('click', () => { $('tw-from').value = gap.word; $('tw-to').focus(); });
+    host.appendChild(chip);
+  }
+}
+
+function initTailorTool() {
+  if (!$('tw-text') || !globalThis.TailorLib) return;
+  renderTwSources();
+  twLoadSource();
+  twLoadJobs().catch(() => {});
+
+  $('tw-source').addEventListener('change', twLoadSource);
+  $('tw-text').addEventListener('input', () => twRefreshCount());
+  $('tw-refresh').addEventListener('click', () => {
+    twLoadJobs().then(() => flashStatus('tw-status', 'Postings reloaded ✓')).catch((e) => flashStatus('tw-status', String(e && e.message || e), 'err'));
+  });
+
+  $('tw-gaps').addEventListener('click', () => {
+    const posting = $('tw-posting').value.trim();
+    if (!posting) { flashStatus('tw-gap-note', 'Paste the posting first', 'err'); return; }
+    const gaps = globalThis.TailorLib.missingKeywords(posting, $('tw-text').value, 14);
+    renderGapChips(gaps);
+    $('tw-gap-note').textContent = gaps.length ? `${gaps.length} word(s) the posting uses and this CV does not` : '';
+  });
+
+  $('tw-replace').addEventListener('click', () => {
+    const from = $('tw-from').value.trim();
+    const to = $('tw-to').value;
+    if (!from) { flashStatus('tw-status', 'Type the word to change first', 'err'); return; }
+    const before = $('tw-text').value;
+    const res = globalThis.TailorLib.replaceWords(before, [{ from, to }]);
+    if (!res.count) { flashStatus('tw-status', `“${from}” is not in these words`, 'err'); return; }
+    twUndo.push(before);
+    $('tw-text').value = res.text;
+    twRefreshCount(`${res.count} word(s) changed`);
+    flashStatus('tw-status', `Changed ${res.count} ✓`);
+  });
+
+  $('tw-undo').addEventListener('click', () => {
+    if (!twUndo.length) { flashStatus('tw-status', 'Nothing to undo', 'err'); return; }
+    $('tw-text').value = twUndo.pop();
+    twRefreshCount('undone');
+  });
+
+  $('tw-save-job').addEventListener('click', async () => {
+    const id = $('tw-job').value;
+    if (!id) { flashStatus('tw-status', 'Pick a posting first (↻ Reload postings)', 'err'); return; }
+    const text = $('tw-text').value.trim();
+    if (!text) { flashStatus('tw-status', 'There are no words to save', 'err'); return; }
+    try {
+      const res = await extApi.runtime.sendMessage({ type: 'job.resume', id, text });
+      if (res && res.ok) flashStatus('tw-status', 'Saved for this job ✓ — the master CV is unchanged');
+      else flashStatus('tw-status', (res && res.error) || 'Could not save', 'err');
+    } catch (e) {
+      flashStatus('tw-status', 'Could not save: ' + (e && e.message ? e.message : e), 'err');
+    }
+  });
+
+  $('tw-save-cv').addEventListener('click', async () => {
+    const text = $('tw-text').value.trim();
+    if (!text) { flashStatus('tw-status', 'There are no words to save', 'err'); return; }
+    const job = twJobs.find((j) => j.id === $('tw-job').value);
+    profile.cvVariants = profile.cvVariants || [];
+    profile.cvVariants.push({
+      id: 'cv-' + Date.now().toString(36),
+      name: 'Words for ' + ((job && job.title) || 'a job').slice(0, 50),
+      category: 'any',
+      keywords: [],
+      resumeText: text,
+      isDefault: false,
+      addedAt: Date.now(),
+    });
+    await St.setProfile(profile);
+    renderCvLibrary();
+    renderTwSources();
+    flashStatus('tw-status', 'Added to My CVs ✓');
+  });
+
+  $('tw-download').addEventListener('click', () => {
+    const text = $('tw-text').value;
+    if (!text.trim()) { flashStatus('tw-status', 'There are no words to download', 'err'); return; }
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cv-words.txt';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    flashStatus('tw-status', 'Downloaded ✓');
+  });
+}
 
 $('resume-ai-extract').addEventListener('click', async () => {
   const text = ($('resume-text') && $('resume-text').value) || profile.resumeText || '';

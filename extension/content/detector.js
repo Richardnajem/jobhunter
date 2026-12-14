@@ -2172,14 +2172,201 @@
     }
   }
 
+  /* --------------------------- realistic typing --------------------------- */
+  /*
+   * A real application is typed, not pasted. A form that receives the whole
+   * answer in one input event looks like a bot to every anti-fraud signal and
+   * leaves the site's own live validation (character counters, React state,
+   * "minimum 20 characters" hints) in a state a real user never sees. These
+   * helpers write one character at a time with human timing, so the page sees
+   * the same event stream it sees from a person at a keyboard.
+   *
+   * They are opt-in (autopilot.humanize, on by default) and only used where the
+   * caller can await. Numbers, dates, selects and pickers keep the exact path
+   * they already have — typing `2024-01-01` into a masked calendar is slower and
+   * less reliable, not more human.
+   */
+  const TYPE_MIN_MS = 45;
+  const TYPE_MAX_MS = 145;
+  const TYPE_BUDGET_MS = 30000;
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function isTypeable(el) {
+    if (!el || !el.tagName) return false;
+    if (el.disabled || el.readOnly) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    const t = String(el.type || 'text').toLowerCase();
+    return ['text', 'email', 'tel', 'url', 'search', ''].includes(t);
+  }
+
+  /* A plausible neighbour key: the kind of slip a person makes and then fixes. */
+  const NEIGHBOURS = { a: 's', b: 'v', c: 'x', d: 'f', e: 'r', f: 'g', g: 'h', h: 'j', i: 'o', j: 'k', k: 'l', l: 'k', m: 'n', n: 'm', o: 'p', p: 'o', q: 'w', r: 't', s: 'd', t: 'y', u: 'i', v: 'c', w: 'e', x: 'z', y: 'u', z: 'x' };
+
+  function caretToEnd(el) {
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch (_) {}
+  }
+
+  function keyEvents(el, ch) {
+    try {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+    } catch (_) {}
+    try {
+      el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, charCode: ch.length === 1 ? ch.charCodeAt(0) : 0, bubbles: true, cancelable: true }));
+    } catch (_) {}
+    try {
+      el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: ch }));
+    } catch (_) {}
+  }
+
+  /*
+   * Type `value` into `el` like a person: click in, one character at a time,
+   * a pause after punctuation, an occasional slip corrected with Backspace.
+   * Returns true only when the field ends up holding the value.
+   */
+  async function typeHuman(el, value) {
+    if (!isTypeable(el)) return false;
+    const v = String(value == null ? '' : value);
+    if (!v) return false;
+    /* A one-line input takes one line (same rule as fillElement). */
+    if (el.tagName === 'INPUT' && v.indexOf('\n') !== -1) return false;
+
+    try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {}
+    await sleepMs(120 + Math.random() * 240);
+    try { el.focus(); } catch (_) {}
+    try {
+      const r = el.getBoundingClientRect();
+      const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width * (0.25 + Math.random() * 0.5), clientY: r.top + r.height / 2 };
+      el.dispatchEvent(new MouseEvent('mouseover', opts));
+      el.dispatchEvent(new MouseEvent('mousemove', opts));
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      el.dispatchEvent(new MouseEvent('click', opts));
+    } catch (_) {}
+
+    setFilling(true);
+    const started = Date.now();
+    try {
+      /* Start from empty, the way a person clears a box before typing. */
+      if (String(el.value || '')) {
+        setNativeValue(el, '');
+        try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null })); } catch (_) {}
+      } else if (el.isContentEditable) {
+        el.textContent = '';
+      }
+      let typedText = '';
+      const chars = Array.from(v);
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        keyEvents(el, ch);
+        /* A slip, then the Backspace that fixes it (~2% of letters). */
+        const slip = /[a-z]/i.test(ch) && Math.random() < 0.02;
+        if (slip) {
+          const wrong = NEIGHBOURS[ch.toLowerCase()] || ch;
+          typedText += wrong;
+          setNativeValue(el, typedText);
+          caretToEnd(el);
+          try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: wrong })); } catch (_) {}
+          await sleepMs(110 + Math.random() * 180);
+          typedText = typedText.slice(0, -1);
+          setNativeValue(el, typedText);
+          caretToEnd(el);
+          try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null })); } catch (_) {}
+          try { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true })); } catch (_) {}
+        }
+        typedText += ch;
+        setNativeValue(el, typedText);
+        caretToEnd(el);
+        try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch })); } catch (_) {}
+
+        /* Timing: a small pause between keys, a longer one at a word break or
+         * the end of a sentence, and a thinking pause on a new line. */
+        let wait = TYPE_MIN_MS + Math.random() * (TYPE_MAX_MS - TYPE_MIN_MS);
+        if (ch === ' ') wait += 20 + Math.random() * 90;
+        if (/[.,;:!?]/.test(ch)) wait += 90 + Math.random() * 260;
+        if (ch === '\n') wait += 200 + Math.random() * 400;
+        if (i > 0 && i % 28 === 0) wait += 120 + Math.random() * 320;
+        if (Date.now() - started > TYPE_BUDGET_MS) {
+          /*
+           * A long answer (a pasted CV, a 3,000-word cover letter) would take
+           * minutes character by character. Human timing has been paid for by
+           * now: put the rest in at once and stop dispatching one event per
+           * character, which used to hold a whole run at this step.
+           */
+          setNativeValue(el, v);
+          caretToEnd(el);
+          try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: v.slice(i) })); } catch (_) {}
+          break;
+        }
+        if (wait > 0) await sleepMs(wait);
+      }
+      try { el.dispatchEvent(new Event('change', { bubbles: true, composed: true })); } catch (_) {}
+      try { el.blur(); } catch (_) {}
+      const ok = String(el.value || '').trim() === v.trim() || (el.isContentEditable && String(el.textContent || '').trim() === v.trim());
+      if (ok) Log.ok(`typeHuman: typed ${v.length} char(s) into ${el.tagName}`);
+      else Log.skip(`typeHuman: the field holds "${String(el.value || '').slice(0, 40)}" instead of the answer`);
+      return ok;
+    } catch (_) {
+      return false;
+    } finally {
+      setFilling(false);
+    }
+  }
+
+  /*
+   * A click where a person would click: the button is scrolled into view, the
+   * pointer moves onto a random point inside it, presses and releases, and only
+   * then does the element's own click handler run. LinkedIn's Easy Apply and
+   * every React/Vue form listen for the pointer sequence, so a bare .click()
+   * leaves their pressed state and analytics untouched — one of the signals a
+   * site uses to tell a script from a person.
+   */
+  function humanClick(el) {
+    if (!el) return false;
+    try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {}
+    let r = null;
+    try { r = el.getBoundingClientRect(); } catch (_) {}
+    const x = r ? r.left + r.width * (0.3 + Math.random() * 0.4) : 0;
+    const y = r ? r.top + r.height * (0.35 + Math.random() * 0.3) : 0;
+    const base = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y };
+    const fire = (type, extra) => {
+      try {
+        const Ctor = /^pointer/.test(type) && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+        el.dispatchEvent(new Ctor(type, Object.assign({}, base, extra || {})));
+      } catch (_) {}
+    };
+    fire('pointerover', { pointerId: 1, pointerType: 'mouse', isPrimary: true });
+    fire('mouseover');
+    fire('pointermove', { pointerId: 1, pointerType: 'mouse', isPrimary: true });
+    fire('mousemove');
+    fire('pointerdown', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1, pressure: 0.5 });
+    fire('mousedown', { buttons: 1 });
+    try { el.focus(); } catch (_) {}
+    fire('pointerup', { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 });
+    fire('mouseup', { buttons: 0 });
+    try {
+      if (typeof el.click === 'function') {
+        el.click();
+        return true;
+      }
+    } catch (_) {}
+    fire('click', { detail: 1 });
+    return true;
+  }
+
   /**
    * The async twin of fillElement, for the paths that can await (fillLocal and
    * therefore autopilot + popup). Two things it fixes over the sync version:
    * the picker is awaited and verified, and the date is retried in the other
    * plausible formats when the field rejects the first one. Everything else is
    * exactly fillElement — there is one implementation per control type.
+   *
+   * opts.human: type into plain text fields one character at a time (a real
+   * application looks typed). Falls back to the normal fill if typing did not
+   * leave the value in place, so speed or a masked field can never lose an
+   * answer.
    */
-  async function fillElementAsync(el, value) {
+  async function fillElementAsync(el, value, opts) {
     if (!el) return false;
     /* Dates are handled by fillElement first (see its comment); only a genuine
      * combobox — not one that happens to open a calendar — is awaited here. */
@@ -2187,6 +2374,12 @@
       const ok = await fillCustomComboboxAsync(el, value);
       if (!ok) Log.skip('picker SKIP: no option matched ' + JSON.stringify(String(value).slice(0, 60)));
       return ok;
+    }
+    if (opts && opts.human && isTypeable(el) && !isCaptchaField(el) && !isDateField(el)) {
+      const typed = await typeHuman(el, value);
+      if (typed) return true;
+      if (!String(el.value || '').trim()) return fillElement(el, value);
+      return true;
     }
     return fillElement(el, value);
   }
@@ -2764,6 +2957,9 @@
     parseDateValue,
     fillElement,
     fillElementAsync,
+    typeHuman,
+    isTypeable,
+    humanClick,
     fillCustomComboboxAsync,
     comboboxText,
     pickerChosenText,
