@@ -263,6 +263,59 @@
 
   const AUX_QUESTION_START = /^(do|does|did|are|is|was|were|have|has|had|can|could|will|would|shall|should|may|might|must)\b/;
 
+  /* ---------------------------- answer quality ---------------------------- */
+
+  /*
+   * Not everything typed into a field is an answer.
+   *
+   * The capture path saved whatever a field held when it lost focus, so a live
+   * session left "diididi", "asdf", "test" and "hahaha" in the answer memory.
+   * That junk then came back on real applications ("Notice period: diididi").
+   * One pure check decides; the capture path, the manual Learn, the widget's
+   * Answer, the AI path and StorageLib.saveMemoryEntry all ask it.
+   *
+   * It is deliberately conservative. A value with a digit or an `@`, `.`, `/`,
+   * `:` or `\` is never judged (dates, salaries, emails, URLs and phone numbers
+   * are answers), a value under four letters is always kept ("Yes", "UAE",
+   * "Sr"), and a short real word such as "Didi" stays.
+   */
+  const JUNK_PLACEHOLDER_RE = /^(test|testing|tests? answer|asdf+|asdfasdf|qwerty|qwertyuiop|zxcv+|abc|abcd|abcdef|aaa+|xxxx+|yyyy+|zzzz+|lorem ipsum|placeholder|sample|dummy text)$/i;
+
+  const AI_REFUSAL_RE = /(i'?m|i am) (unable|sorry)|i (can'?t|cannot) (help|answer|provide|assist|determine)|as an ai\b|without (specific|more|additional) (context|information|details)|not enough (context|information)|unable to (provide|answer|determine)/i;
+
+  /** '' when the text is a real answer, else a short reason why it is not. */
+  function junkAnswerReason(text) {
+    const t = String(text == null ? '' : text).trim();
+    if (!t) return 'empty';
+    if (AI_REFUSAL_RE.test(t)) return 'a refusal, not an answer';
+    if (t.length > 300) return 'too long to be an answer';
+    if (JUNK_PLACEHOLDER_RE.test(t)) return 'placeholder text';
+    /* A digit or a URL/email mark means a real value — never judged. */
+    if (/[0-9@./:\\]/.test(t)) return '';
+    if (!/^[A-Za-z][A-Za-z '\-]*$/.test(t)) return '';
+    const letters = t.replace(/[^a-z]/gi, '').toLowerCase();
+    if (letters.length < 4) return '';
+    if (letters.length >= 5 && new Set(letters).size <= 3) return 'the same few letters again and again';
+    if (letters.length >= 8 && /^(.{2,8}?)\1+$/.test(letters)) return 'the same word repeated';
+    if (letters.length >= 6 && /^(.{1,4}?)\1{2,}$/.test(letters)) return 'the same letters repeated';
+    if (!/[aeiouy]/.test(letters)) return 'no vowels — a keyboard mash';
+    /* A run of neighbouring keys: "asdfgh", "qwerty", "zxcv". */
+    if (!/\s/.test(t) && isKeyboardRun(letters)) return 'a run of keyboard keys';
+    return '';
+  }
+
+  const KEYBOARD_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+
+  /* True for a four-letter-or-longer run of neighbouring keys ("asdfgh"). */
+  function isKeyboardRun(word) {
+    if (word.length < 4) return false;
+    return KEYBOARD_ROWS.some((row) => row.includes(word));
+  }
+
+  function isJunkAnswer(text) {
+    return junkAnswerReason(text) !== '';
+  }
+
   /**
    * What shape of answer a question wants, so the filler can pick the right
    * strategy (a number box, a date box, a Yes/No group, or free text).
@@ -469,6 +522,8 @@
     sameQuestionLabel,
     isSensitiveLabel,
     isQuestionLabel,
+    junkAnswerReason,
+    isJunkAnswer,
     questionKind,
     classifyLabel,
     bestMemoryFor,

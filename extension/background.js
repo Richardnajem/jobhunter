@@ -2574,13 +2574,18 @@ async function storageHealthReport() {
  */
 function pruneMemoryOnce() {
   try {
-    if (!StorageLib || !StorageLib.pruneMemoryDuplicates) return Promise.resolve(null);
-    return Promise.resolve(StorageLib.pruneMemoryDuplicates())
-      .then((res) => {
-        if (res && res.removed) {
-          try { console.info(`[JAF] merged ${res.removed} duplicate answer(s) in the memory`); } catch (_) {}
-        }
-        return res;
+    const jobs = [];
+    if (StorageLib && StorageLib.pruneMemoryDuplicates) jobs.push(StorageLib.pruneMemoryDuplicates());
+    /* The same pass drops rows that are not answers at all ("diididi"). */
+    if (StorageLib && StorageLib.pruneJunkAnswers) jobs.push(StorageLib.pruneJunkAnswers());
+    if (!jobs.length) return Promise.resolve(null);
+    return Promise.all(jobs)
+      .then(([dup, junk]) => {
+        try {
+          if (dup && dup.removed) console.info(`[JAF] merged ${dup.removed} duplicate answer(s) in the memory`);
+          if (junk && junk.removed) console.info(`[JAF] removed ${junk.removed} junk answer(s) from the memory`);
+        } catch (_) {}
+        return { duplicates: dup || null, junk: junk || null };
       })
       .catch(() => null);
   } catch (_) {

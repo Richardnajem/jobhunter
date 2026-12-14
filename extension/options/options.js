@@ -363,6 +363,17 @@ $('mem-export').addEventListener('click', async () => {
     mem.map((m) => [m.label || m.labelKey, m.value, m.source || 'captured', m.count || 1, new Date(m.lastUsed || Date.now()).toISOString()])
   );
 });
+/* One press: drop the rows that are not answers ("diididi", "asdf"…). The same
+ * pass runs once at start-up; this is for "show me now". */
+$('mem-clean').addEventListener('click', async () => {
+  const res = await St.pruneJunkAnswers();
+  renderMemory($('mem-search').value);
+  renderMemoryCount();
+  flashStatus('ai-status', res && res.removed
+    ? `Removed ${res.removed} junk answer${res.removed > 1 ? 's' : ''} ✓`
+    : 'No junk answers found');
+});
+
 $('mem-clear').addEventListener('click', async () => {
   if (!confirm('Forget all remembered answers?')) return;
   await St.clearMemory();

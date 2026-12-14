@@ -583,11 +583,26 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return S && typeof S.questionKey === 'function' ? S.questionKey(raw) : raw;
   }
 
+  /*
+   * Junk is not an answer.
+   *
+   * Every writer of the answer memory goes through saveMemoryEntry, so one
+   * check here covers the capture path, the manual Learn, the AI answer, the
+   * widget's Answer, the desktop console and any future caller. The rule itself
+   * is SchemaLib.junkAnswerReason (pure, tested in test/answer-quality.test.js).
+   */
+  function answerIsJunk(value) {
+    const S = globalThis.SchemaLib;
+    if (!S || typeof S.junkAnswerReason !== 'function') return false;
+    return S.junkAnswerReason(value) !== '';
+  }
+
   async function saveMemoryEntry(entry) {
     const list = await getMemory();
     const key = memoryKey(entry);
     const val = String(entry.value || '').trim();
     if (!key || !val) return list;
+    if (answerIsJunk(val)) return list;
     const existing = list.find((e) => memoryKey(e) === key);
     if (existing) {
       const old = String(existing.value || '').trim();
@@ -682,6 +697,20 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
       kept.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
       await set({ memory: kept });
     }
+    return { removed, kept: kept.length };
+  }
+
+  /*
+   * Drop answers an older build stored that are not answers at all
+   * ("diididi", "asdf", "test"). Runs at start-up with the duplicate merge, so
+   * the user's memory is cleaned without them doing anything, and Settings →
+   * Memory has a "Remove junk" button that calls it on demand.
+   */
+  async function pruneJunkAnswers() {
+    const list = await getMemory();
+    const kept = list.filter((e) => !answerIsJunk(e.value));
+    const removed = list.length - kept.length;
+    if (removed) await set({ memory: kept });
     return { removed, kept: kept.length };
   }
 
@@ -1303,6 +1332,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     getMemory,
     saveMemoryEntry,
     pruneMemoryDuplicates,
+    pruneJunkAnswers,
     updateMemoryEntry,
     deleteMemoryEntry,
     clearMemory,
@@ -1351,7 +1381,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
    */
   const SERIALIZED_WRITERS = [
     'setSettings', 'setProfile', 'importAll',
-    'saveMemoryEntry', 'pruneMemoryDuplicates', 'updateMemoryEntry', 'deleteMemoryEntry', 'clearMemory',
+    'saveMemoryEntry', 'pruneMemoryDuplicates', 'pruneJunkAnswers', 'updateMemoryEntry', 'deleteMemoryEntry', 'clearMemory',
     'addTrackerEntry', 'updateTrackerEntry', 'deleteTrackerEntry', 'clearTracker',
     'appendJafLog', 'clearJafLogs',
     'recordError', 'resolveErrors', 'clearErrors',

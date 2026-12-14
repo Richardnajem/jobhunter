@@ -848,16 +848,16 @@
    * the user had written them, so the junk came back on later applications.
    * Anything that smells like either is now treated as "no answer".
    */
-  const AI_REFUSAL_RE = /(i'?m|i am) (unable|sorry)|i (can'?t|cannot) (help|answer|provide|assist|determine)|as an ai\b|without (specific|more|additional) (context|information|details)|not enough (context|information)|unable to (provide|answer|determine)/i;
+  /* The one definition lives in lib/schema.js (junkAnswerReason), so the page,
+   * the settings page and the storage layer all refuse the same values. */
+  function junkAnswer(text) {
+    const S = globalThis.SchemaLib;
+    if (S && typeof S.junkAnswerReason === 'function') return S.junkAnswerReason(text);
+    return String(text == null ? '' : text).trim() ? '' : 'empty';
+  }
 
   function looksLikeJunkAnswer(text) {
-    const t = String(text == null ? '' : text).trim();
-    if (!t) return true;
-    if (AI_REFUSAL_RE.test(t)) return true;
-    if (t.length > 300) return true;
-    const head = t.slice(0, 16);
-    if (head.length >= 8 && t.split(head).length > 2) return true; // degenerate repetition
-    return false;
+    return junkAnswer(text) !== '';
   }
 
   function shouldFill(el, overwrite) {
@@ -1547,6 +1547,13 @@
     const atFocus = valueAtFocus.get(el);
     if (atFocus !== undefined && atFocus === value) return;
     valueAtFocus.delete(el);
+    /* Junk is not an answer. Typing "diididi" and tabbing out used to save it
+     * as the answer to that question, and it came back on real forms. */
+    const junk = junkAnswer(value);
+    if (junk) {
+      jafLog('skip', `not learned: "${String(value).slice(0, 40)}" is ${junk}`);
+      return;
+    }
     /*
      * Only an identical (label, value) saved moments ago is skipped — the same
      * field fires both `change` and `focusout`. The old guard dropped every
@@ -1588,6 +1595,11 @@
     }
     value = String(value || '').trim();
     if (!value || S.isSensitiveLabel(value)) return 0;
+    const junk = junkAnswer(value);
+    if (junk) {
+      jafLog('skip', `not learned: "${value.slice(0, 40)}" is ${junk}`);
+      return 0;
+    }
     await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value, source: 'learned' });
     memory = await St.getMemory();
     return 1;
@@ -2413,6 +2425,14 @@
     const label = String(r.label || r.labelKey || '').trim();
     if (!label) {
       W.toast('This field has no label — JobHunter cannot remember an answer without one');
+      return 0;
+    }
+    /* Even a deliberate answer is checked: "diididi" typed by hand is still not
+     * an answer, and it would come back on every application that asks this. */
+    const junk = junkAnswer(text);
+    if (junk) {
+      W.toast(`Not saved — "${text.slice(0, 20)}" is ${junk}`);
+      jafLog('skip', `taught value refused for "${label.slice(0, 40)}": ${junk}`);
       return 0;
     }
     let filled = 0;

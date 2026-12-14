@@ -62,6 +62,7 @@ Electron, LM Studio (OpenAI-compatible) for local AI. No cloud, no accounts.
 | A failed save the user must be told about | `extension/lib/storage.js` (`reportWriteFailure`) → `extension/background.js` (`storageHealthReport`) → Settings → Data ("Storage health") and the popup's warning line |
 | Which widget types are proven to fill (contenteditable, datalist, native date, multi-select, checkbox group, ARIA combobox, number) | `extension/tools/e2e-field-matrix.js` (`FIXTURES`) + `extension/demo/fixtures/form-field-types.html` |
 | Which answers are *learned* from what the user types | `extension/content/content.js` (`scheduleCapture`, `capturedValue`, `doCapture`) |
+| Which values are refused as junk (`diididi`, `asdf`, `test`) | `extension/lib/schema.js` (`junkAnswerReason`, `isJunkAnswer`, `isKeyboardRun`) — one pure rule used by `content/content.js` (`doCapture`, `learnField`, `teachField`), `lib/storage.js` (`saveMemoryEntry`) and the AI path. `pruneJunkAnswers` (run at start-up with the duplicate merge, and by Settings → Memory → **Remove junk**) cleans rows an older build stored. `test/answer-quality.test.js` pins refused and kept values |
 | Which controls autopilot may click (roles, refusals, dialog scoping, no re-click) | `extension/content/autopilot.js` (`NEVER_CONTROL_RE`, `isUsableControl`, `activeScope`, `findByText`, `findControl`) |
 | One question, one answer / answer-memory clean-up | `extension/lib/storage.js` (`saveMemoryEntry`, `pruneMemoryDuplicates`) |
 | What a results page may and may not do (read only — never fill, never change sort/filters) | `extension/content/content.js` (`isResultsListPage` → `blockedHere`) |
@@ -337,6 +338,17 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   the application as automated — this was found live on BambooHR, where the
   trap was offered an Answer button. Anything that collects fields must keep
   calling it.
+* **A value typed into a field is not an answer until it passes the junk rule.**
+  `SchemaLib.junkAnswerReason` refuses repeated letters (`diididi`), a keyboard
+  run (`asdfgh`), placeholder text (`test`, `qwerty`), an AI refusal and anything
+  over 300 characters. It never judges a value that holds a digit or `@ . / : \`
+  (dates, salaries, emails, links, phones) and never a value under four letters
+  (`Yes`, `UAE`, `Sr`), so real answers survive — `test/answer-quality.test.js`
+  pins both lists. `saveMemoryEntry` refuses junk itself, so every writer is
+  covered; `doCapture`, `learnField` and `teachField` also log the reason to
+  Settings → Logs and say so in a toast. Do not remove the check to "let the
+  user type what they like": one live session left `diididi` as the answer to
+  "Notice period" and it was filled into real forms.
 * **One question, one answer.** `saveMemoryEntry` keys on the normalised
   question, not on (question + value): a changed answer *replaces* the stored one
   and the old value goes into `previousValues` (last five). Two rows for one
