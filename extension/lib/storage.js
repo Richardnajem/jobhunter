@@ -597,12 +597,22 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return S.junkAnswerReason(value) !== '';
   }
 
+  /* The question side of the same rule: a label of "asdfgh" or "test" can
+   * never match a real field, so its row is junk too. */
+  function labelIsJunk(entry) {
+    const S = globalThis.SchemaLib;
+    if (!S || typeof S.junkLabelReason !== 'function') return false;
+    const label = entry && (entry.label || entry.labelKey);
+    return S.junkLabelReason(label) !== '';
+  }
+
   async function saveMemoryEntry(entry) {
     const list = await getMemory();
     const key = memoryKey(entry);
     const val = String(entry.value || '').trim();
     if (!key || !val) return list;
     if (answerIsJunk(val)) return list;
+    if (labelIsJunk(entry)) return list;
     const existing = list.find((e) => memoryKey(e) === key);
     if (existing) {
       const old = String(existing.value || '').trim();
@@ -708,7 +718,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
    */
   async function pruneJunkAnswers() {
     const list = await getMemory();
-    const kept = list.filter((e) => !answerIsJunk(e.value));
+    const kept = list.filter((e) => !answerIsJunk(e.value) && !labelIsJunk(e));
     const removed = list.length - kept.length;
     if (removed) await set({ memory: kept });
     return { removed, kept: kept.length };

@@ -37,6 +37,7 @@ const RUNTIME_FILES = [
   'lib/image.js',
   'lib/prompt.js',
   'lib/devreload.js',
+  'lib/selfupdate.js',
   'lib/models.js',
   'lib/jobboards.js',
   'lib/jobcontext.js',

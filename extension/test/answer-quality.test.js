@@ -95,6 +95,27 @@ test('a value with a digit is never judged, so numbers and dates survive', () =>
   }
 });
 
+/* ------------------------------ the rule, on the question ------------------------------ */
+
+test('a junk question is refused: a label is judged as a single token', () => {
+  for (const label of ['asdfgh', 'diididi', 'test', 'qwerty', 'asdf', 'aaaaa']) {
+    assert.notEqual(S.junkLabelReason(label), '', `the label "${label}" must be refused`);
+    assert.equal(S.isJunkLabel(label), true, `the label "${label}" must be refused`);
+  }
+  assert.equal(S.junkLabelReason('gfd'), '', 'a three-letter label is left alone');
+});
+
+test('a real question is always kept, however short its words', () => {
+  const labels = [
+    'City', 'Email', 'First Name', 'Notice period?', 'Do you require sponsorship?',
+    'Years of experience with Java', 'Q3', 'Question 2', "What's your salary expectation?",
+    'Do you have a driving licence', 'Why do you want this role?', 'N/A', 'Address line 2',
+  ];
+  for (const label of labels) {
+    assert.equal(S.junkLabelReason(label), '', `the label "${label}" is a question and must be kept`);
+  }
+});
+
 /* ------------------------------ the storage guard ------------------------------ */
 
 function loadStorage() {
@@ -122,6 +143,27 @@ test('memory: junk never replaces a good answer', async () => {
   assert.equal(mem.length, 1);
   assert.equal(mem[0].value, '1 month', 'the real answer stays');
   assert.equal(mem[0].count, 1, 'a refused value is not counted as use');
+});
+
+test('memory: a junk question is never saved, whatever the answer', async () => {
+  const St = globalThis.StorageLib;
+  await St.saveMemoryEntry({ labelKey: 'asdfgh', label: 'asdfgh', value: 'Abu Dhabi' });
+  await St.saveMemoryEntry({ labelKey: 'test', label: 'test', value: 'Richard' });
+  assert.equal((await St.getMemory()).length, 0, 'a junk question must not reach the memory');
+});
+
+test('memory: the clean-up pass removes a row whose question is junk', async () => {
+  const St = globalThis.StorageLib;
+  await globalThis.chrome.storage.local.set({
+    memory: [
+      { id: 'q1', labelKey: 'asdfgh', label: 'asdfgh', value: 'Abu Dhabi', count: 1, lastUsed: 3 },
+      { id: 'q2', labelKey: 'diididi', label: 'diididi', value: 'Richard', count: 1, lastUsed: 2 },
+      { id: 'q3', labelKey: 'city', label: 'City', value: 'Abu Dhabi', count: 2, lastUsed: 2 },
+    ],
+  });
+  const res = await St.pruneJunkAnswers();
+  assert.deepEqual({ removed: res.removed, kept: res.kept }, { removed: 2, kept: 1 });
+  assert.deepEqual((await St.getMemory()).map((m) => m.label), ['City']);
 });
 
 test('memory: the clean-up pass removes junk an older build stored', async () => {

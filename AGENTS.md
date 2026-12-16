@@ -62,7 +62,7 @@ Electron, LM Studio (OpenAI-compatible) for local AI. No cloud, no accounts.
 | A failed save the user must be told about | `extension/lib/storage.js` (`reportWriteFailure`) → `extension/background.js` (`storageHealthReport`) → Settings → Data ("Storage health") and the popup's warning line |
 | Which widget types are proven to fill (contenteditable, datalist, native date, multi-select, checkbox group, ARIA combobox, number) | `extension/tools/e2e-field-matrix.js` (`FIXTURES`) + `extension/demo/fixtures/form-field-types.html` |
 | Which answers are *learned* from what the user types | `extension/content/content.js` (`scheduleCapture`, `capturedValue`, `doCapture`) |
-| Which values are refused as junk (`diididi`, `asdf`, `test`) | `extension/lib/schema.js` (`junkAnswerReason`, `isJunkAnswer`, `isKeyboardRun`) — one pure rule used by `content/content.js` (`doCapture`, `learnField`, `teachField`), `lib/storage.js` (`saveMemoryEntry`) and the AI path. `pruneJunkAnswers` (run at start-up with the duplicate merge, and by Settings → Memory → **Remove junk**) cleans rows an older build stored. `test/answer-quality.test.js` pins refused and kept values |
+| Which values **and questions** are refused as junk (`diididi`, `asdf`, `test`) | `extension/lib/schema.js` (`junkAnswerReason`, `junkLabelReason`, `isKeyboardRun`) — two pure rules used by `content/content.js` (`doCapture`, `learnField`, `teachField`), `lib/storage.js` (`saveMemoryEntry`) and the AI path. A label is judged only as a **single token**, so a real sentence ("Do you require sponsorship?") is always a question. `pruneJunkAnswers` (run at start-up with the duplicate merge, and by Settings → Memory → **Remove junk**) drops rows whose value *or* label is junk. `test/answer-quality.test.js` pins refused and kept values and labels |
 | Which controls autopilot may click (roles, refusals, dialog scoping, no re-click) | `extension/content/autopilot.js` (`NEVER_CONTROL_RE`, `isUsableControl`, `activeScope`, `findByText`, `findControl`) |
 | One question, one answer / answer-memory clean-up | `extension/lib/storage.js` (`saveMemoryEntry`, `pruneMemoryDuplicates`) |
 | What a results page may and may not do (read only — never fill, never change sort/filters) | `extension/content/content.js` (`isResultsListPage` → `blockedHere`) |
@@ -338,6 +338,13 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   the application as automated — this was found live on BambooHR, where the
   trap was offered an Answer button. Anything that collects fields must keep
   calling it.
+* **A junk question is a junk row.** `SchemaLib.junkLabelReason` refuses a
+  *label* of `asdfgh`, `diididi` or `test` (single-token shape rules only, so a
+  real sentence is never refused), and `saveMemoryEntry`, the capture path, the
+  manual Learn and the widget's Answer all check it as well as the value. The
+  clean-up pass drops a row when either side is junk. Do not judge a label with
+  the answer rule directly: the multi-word checks (a repeated word, few distinct
+  letters) would refuse an odd but real question.
 * **A value typed into a field is not an answer until it passes the junk rule.**
   `SchemaLib.junkAnswerReason` refuses repeated letters (`diididi`), a keyboard
   run (`asdfgh`), placeholder text (`test`, `qwerty`), an AI refusal and anything
@@ -356,6 +363,24 @@ exists); CAPTCHAs and email/SMS verification cannot be solved or read; and
   `pruneMemoryDuplicates()` (run from the worker on startup/install) merges rows
   an older build already wrote. If you ever need per-site answers, add a site
   key to the entry — do not bring the duplicate rows back.
+* **A tab can become a job page without a reload.** LinkedIn's two-pane jobs view
+  swaps the address to `/jobs/view/<id>` by client-side routing and draws the
+  posting, and its Easy Apply modal, beside the list. `init()` used to decide
+  once, then stay idle for the life of the tab: no observer, no scan, 0 fields
+  in the popup, and "Nothing to learn" over a filled form. `watchUrlChanges`
+  (wrapped `pushState`/`replaceState`, `popstate`, `hashchange` and a 1.5 s
+  poll) now calls `startWatching()` when the tab becomes a job page and
+  `stopWatching()` when it leaves one. Do not move that back into `init()`.
+* **A form marker is not part of the question.** LinkedIn puts a
+  screen-reader-only "Required" inside the same `<label>`, so a question read
+  `"Whats your Notice Period (in Weeks)? Required"`. `DetectorLib.cleanLabelText`
+  (`content/detector.js`) flattens the whitespace and drops a trailing
+  required/optional marker; it runs in `getLabelFor` and in the radio and
+  checkbox group label readers. Every label therefore matches the memory.
+* **A `<select>` value is not its answer.** LinkedIn's Easy Apply dropdowns use
+  `value="urn:li:fsd_formElementOption:1"` for the visible "Yes", so learning
+  saved that id. `capturedValue` (and `learnField`) now read the selected
+  option's text, and the fill path matches option text as well as value.
 * **A toast lives inside `#jaf-root`.** Every style in `content/widget.css` is
   scoped to `#jaf-root .jaf-…`, and `WidgetLib.toast` used to append its node to
   `<html>` — outside the widget — so toasts had no styles at all and only showed

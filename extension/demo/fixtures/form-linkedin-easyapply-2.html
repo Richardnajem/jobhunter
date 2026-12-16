@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>LinkedIn Easy Apply — same questions again (no "?")</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; color: #333; }
+    fieldset { border: 0; padding: 0; margin: 0 0 22px; }
+    legend, label.q { font-weight: 600; font-size: 14px; display: block; margin-bottom: 8px; }
+    input[type="text"] { width: 100%; padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; box-sizing: border-box; }
+    .radios label { display: inline-flex; gap: 6px; margin-right: 18px; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <h2>Apply to etisalat talent — Additional Questions (second visit)</h2>
+  <form id="easyApplyForm2">
+    <fieldset>
+      <label class="q" for="q_largest">What is the largest B2B Learning &amp; Development contract you personally closed in the last 24 months</label>
+      <input type="text" id="q_largest" name="q_largest" maxlength="20">
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="q_years">How many years of professional experience do you have in B2B sales or business development</label>
+      <input type="text" id="q_years" name="q_years">
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="np_days">Notice period (in days)</label>
+      <input type="text" id="np_days" name="np_days">
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="np_months">Notice period (in months)</label>
+      <input type="text" id="np_months" name="np_months">
+    </fieldset>
+
+    <fieldset>
+      <legend>Have you personally sold Learning &amp; Development solutions to enterprise clients in the UAE?</legend>
+      <div class="radios">
+        <label><input type="radio" name="q_sold" value="Yes"> Yes</label>
+        <label><input type="radio" name="q_sold" value="No"> No</label>
+      </div>
+    </fieldset>
+  </form>
+</body>
+</html>

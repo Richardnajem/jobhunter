@@ -213,6 +213,7 @@
         if (r.kind === 'profile' || r.kind === 'select-profile' || r.kind === 'radio-profile' || r.kind === 'checkbox-profile') counts.profile++;
         else if (r.kind === 'memory' || r.kind === 'radio-memory' || r.kind === 'checkbox-memory') counts.memory++;
         else if (r.kind === 'question') counts.question++;
+        else if (globalThis.SchemaLib && globalThis.SchemaLib.isQuestionRow && globalThis.SchemaLib.isQuestionRow(r)) counts.question++;
         else if (r.kind === 'resume') counts.resume++;
         else if (r.kind === 'consent' || r.kind === 'checkbox-consent') counts.consent++;
         else counts.unknown++;
@@ -244,7 +245,8 @@
       }
       shown.slice(0, 60).forEach((r) => {
         const row = el('div', 'row');
-        const badge = el('span', 'badge ' + (KIND_CLASSES[r.kind] || 'unk'), KIND_LABELS[r.kind] || '?');
+        const rowKind = (globalThis.SchemaLib && globalThis.SchemaLib.isQuestionRow && globalThis.SchemaLib.isQuestionRow(r)) ? 'question' : r.kind;
+        const badge = el('span', 'badge ' + (KIND_CLASSES[rowKind] || 'unk'), KIND_LABELS[rowKind] || '?');
         const label = el('span', 'row-label', escapeHtml(r.label || r.labelKey || 'unlabeled'));
         label.title = r.label || r.labelKey || '';
         row.appendChild(badge);

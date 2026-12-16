@@ -263,6 +263,16 @@
 
   const AUX_QUESTION_START = /^(do|does|did|are|is|was|were|have|has|had|can|could|will|would|shall|should|may|might|must)\b/;
 
+  /* Words/phrases that make a radio, checkbox or select group a question even
+   * though those groups keep their own kind (radio-other, checkbox-other,
+   * select-other). Used by the popup and widget counters. */
+  const QUESTION_GROUP_KINDS = new Set(['radio-other', 'checkbox-other', 'select-other']);
+  function isQuestionRow(row) {
+    if (!row) return false;
+    if (row.kind === 'question') return true;
+    return QUESTION_GROUP_KINDS.has(row.kind) && isQuestionLabel(row.label || row.labelKey || '');
+  }
+
   /* ---------------------------- answer quality ---------------------------- */
 
   /*
@@ -304,6 +314,37 @@
     return '';
   }
 
+  /*
+   * A junk question is a junk answer waiting to happen.
+   *
+   * The rule above judges the value; a row whose *label* is "asdfgh" or "test"
+   * is just as useless — it can never match a real field, and it sits in the
+   * list forever. This judges the question with the same shape rules, but only
+   * for a single token: a real sentence ("Do you require sponsorship?") is a
+   * question even when its words are short.
+   */
+  function junkLabelReason(label) {
+    const t = String(label == null ? '' : label).trim();
+    if (!t) return 'no question';
+    if (AI_REFUSAL_RE.test(t)) return 'a refusal, not a question';
+    if (t.length > 300) return 'too long to be a question';
+    if (JUNK_PLACEHOLDER_RE.test(t)) return 'placeholder text';
+    if (/[0-9@./:\\]/.test(t)) return '';
+    if (!/^[A-Za-z][A-Za-z '\-]*$/.test(t)) return '';
+    if (/\s/.test(t)) return ''; // a sentence is a question
+    const letters = t.replace(/[^a-z]/gi, '').toLowerCase();
+    if (letters.length < 4) return '';
+    if (isKeyboardRun(letters)) return 'a run of keyboard keys';
+    if (letters.length >= 5 && new Set(letters).size <= 3) return 'the same few letters again and again';
+    if (/^(.{1,4}?)\1{2,}$/.test(letters)) return 'the same letters repeated';
+    if (!/[aeiouy]/.test(letters)) return 'no vowels — a keyboard mash';
+    return '';
+  }
+
+  function isJunkLabel(label) {
+    return junkLabelReason(label) !== '';
+  }
+
   const KEYBOARD_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
 
   /* True for a four-letter-or-longer run of neighbouring keys ("asdfgh"). */
@@ -334,7 +375,25 @@
     return 'text';
   }
 
-  /* --------------------------- classification --------------------------- */
+  /* ---------------------------- classification --------------------------- */
+
+  /*
+   * The time unit a question asks its answer in.
+   *
+   * "Notice period (in days)" and "Notice period (in months)" are two
+   * questions with two answers ("30 days" vs "1 month"). The unit word stays
+   * in the question key, so the saved answers never mix; this only names the
+   * unit so the CV value ("1 month") can be converted when it is filled.
+   */
+  function durationUnit(label) {
+    const n = normalizeText(label);
+    if (!n) return '';
+    if (/\bdays?\b/.test(n)) return 'days';
+    if (/\bweeks?\b/.test(n)) return 'weeks';
+    if (/\bmonths?\b/.test(n)) return 'months';
+    if (/\byears?\b/.test(n)) return 'years';
+    return '';
+  }
 
   /**
    * Classify a form-field label.
@@ -364,15 +423,19 @@
     for (const field of COMPILED_FIELDS) {
       let score = 0;
       let firstIdx = Infinity; // earliest matched keyword position — tie-breaker
+      let autoHit = false;
+      const matched = new Set(); // words of this field that actually matched
       if (field.autocomplete && ac && field.autocomplete.includes(ac)) {
         score += 12;
         firstIdx = -1;
+        autoHit = true;
       }
       for (const p of field.phrases) {
         if (n.includes(p.text)) {
           score += 6 + p.words;
           const at = n.indexOf(p.text);
           if (at < firstIdx) firstIdx = at;
+          for (const w of p.text.split(' ')) matched.add(w);
         }
       }
       for (const w of field.words) {
@@ -380,43 +443,77 @@
           score += 2;
           const at = nTokens.indexOf(w);
           if (at >= 0 && at < firstIdx) firstIdx = at;
+          matched.add(w);
         } else if (w.length >= 5 && n.includes(w)) {
           score += 1;
           const at = n.indexOf(w);
           if (at >= 0 && at < firstIdx) firstIdx = at;
+          matched.add(w);
         }
       }
       if (score > 0 &&
           (!best || score > best.score || (score === best.score && firstIdx < best.firstIdx))) {
-        best = { kind: 'profile', profileKey: field.key, score, firstIdx };
+        best = { kind: 'profile', profileKey: field.key, score, firstIdx, matched, autoHit };
       }
     }
 
-    const question = isQuestionLabel(n);
+    // Check the RAW label: normalizeText drops the '?', and a question that
+    // lost its question mark fell through to a weak single-word profile match
+    // ("…contract you closed in the last 24 months?" → last name, from "last").
+    const question = isQuestionLabel(label);
 
     // A question mark usually means "answer in your own words" → treat as
-    // question, unless there's a strong (phrase/autocomplete) profile match.
-    if (best && question && best.score < 6) {
-      best = null;
+    // question, unless there's a strong (phrase/autocomplete) profile match
+    // that is what the question is ABOUT. A long question that merely mentions
+    // a keyword in passing ("…for a role based in Dubai…" → location) is not a
+    // location field: the match must cover a real share of the question's
+    // meaningful words (at least a third of them).
+    if (best && question && !best.autoHit) {
+      if (best.score < 6) {
+        best = null;
+      } else {
+        const words = distinctiveTokens(label);
+        if (words.size) {
+          let hit = 0;
+          for (const w of words) if (best.matched.has(w)) hit++;
+          if (hit * 3 < words.size) best = null;
+        }
+      }
     }
-    if (best && best.score >= 2) return best;
+    const profileMatch = best ? { kind: 'profile', profileKey: best.profileKey, score: best.score } : null;
 
+    /* Saved answers. A remembered answer to the SAME question wins over a
+     * profile guess, and an EXACT match (same wording after normalization,
+     * numbering aside) wins over everything — it is the user's own answer, or
+     * one they confirmed. Before this, a weak one-word profile match came
+     * first, so a saved screening question was not filled when it came back
+     * without a question mark ("…last 24 months" → last name).
+     */
+    let memoryHit = null;
     if (Array.isArray(memory) && memory.length) {
-      let memBest = null;
+      const labelKey = questionKey(label);
       for (const m of memory) {
         const memLabel = m.labelKey || m.label || '';
         // A similar question is not the same question (see sameQuestionLabel).
         if (!sameQuestionLabel(n, memLabel)) continue;
         const s = labelSimilarity(n, memLabel);
-        if (s >= 0.5 && (!memBest || s > memBest.score)) {
-          memBest = { kind: 'memory', memoryId: m.id, memoryLabel: m.label, score: s };
+        if (s < 0.5) continue;
+        const exact = questionKey(memLabel) === labelKey;
+        if (!memoryHit || (exact && !memoryHit.exact) ||
+            (exact === memoryHit.exact && s > memoryHit.score)) {
+          memoryHit = { kind: 'memory', memoryId: m.id, memoryLabel: m.label, score: s, exact };
         }
       }
-      if (memBest) return memBest;
     }
+    if (memoryHit && memoryHit.exact) return memoryHit;
+
+    // A strong profile match (phrase/autocomplete) beats a merely similar
+    // remembered answer: the CV fact wins over unverified text.
+    if (profileMatch && profileMatch.score >= 6) return profileMatch;
+    if (memoryHit) return memoryHit;
 
     if (question) return { kind: 'question', score: 1 };
-    if (best) return best; // weak single-token match
+    if (profileMatch) return profileMatch; // weak single-token match
 
     // Last resort before declaring the label unknown: token-similarity match
     // against the dictionary (e.g. "Contact number" -> phone).
@@ -522,9 +619,13 @@
     sameQuestionLabel,
     isSensitiveLabel,
     isQuestionLabel,
+    isQuestionRow,
     junkAnswerReason,
     isJunkAnswer,
+    junkLabelReason,
+    isJunkLabel,
     questionKind,
+    durationUnit,
     classifyLabel,
     bestMemoryFor,
     bestProfileKeyFor,

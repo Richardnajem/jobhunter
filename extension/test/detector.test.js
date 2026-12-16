@@ -557,3 +557,68 @@ test('isTypeable: only plain text boxes are typed into', () => {
   assert.equal(D.isTypeable(el('INPUT', { disabled: true })), false);
   assert.equal(D.isTypeable(null), false);
 });
+
+/* LinkedIn and most form builders put their marker INSIDE the question label
+ * ("Whats your Notice Period (in Weeks)? Required", with "Required" only
+ * visible to a screen reader). The marker is not part of the question: leaving
+ * it in made the widget show it and gave the remembered answer a key that the
+ * same question loses as soon as it is optional. */
+test('cleanLabelText: form markers are not part of the question', () => {
+  assert.equal(
+    D.cleanLabelText('Whats your Notice Period (in Weeks)?\n          Required'),
+    'Whats your Notice Period (in Weeks)?'
+  );
+  assert.equal(D.cleanLabelText('Portfolio (optional)'), 'Portfolio');
+  assert.equal(D.cleanLabelText('Do you have a driving license? *'), 'Do you have a driving license?');
+  assert.equal(D.cleanLabelText('  First   name '), 'First name');
+  // A label that is ONLY the marker keeps its text rather than becoming empty.
+  assert.equal(D.cleanLabelText('Required'), 'Required');
+  assert.equal(D.cleanLabelText(''), '');
+});
+
+/* LinkedIn keeps a previous screen's tab strip in the page as zero-size
+ * checkboxes and radios ("Saved · 0", "Draft · 41", "Select Operations
+ * Manager"). They were collected, listed and learned as "on". */
+test('rendersNothing: a control that draws nothing is not a field', () => {
+  const zero = { width: 0, height: 0 };
+  const box = { width: 18, height: 18 };
+  const mk = (rect, labelRect) => ({
+    id: 'r_8a_', tagName: 'INPUT', type: 'checkbox',
+    getBoundingClientRect: () => rect,
+    closest: (sel) => (sel === 'label' && labelRect ? { getBoundingClientRect: () => labelRect } : null),
+    ownerDocument: null,
+  });
+  assert.equal(D.rendersNothing(mk(zero, null)), true, 'a 0x0 box with no label is not a field');
+  assert.equal(D.rendersNothing(mk(zero, box)), false, 'a hidden input under a drawn label is real');
+  assert.equal(D.rendersNothing(mk(box, null)), false, 'a drawn input is real');
+});
+
+/* Auto-fill typed "No" into LinkedIn's "How many years…" text boxes, and a
+ * typing slip left "Np". A number question only takes a number. */
+test('a number question only takes a number', () => {
+  assert.equal(D.isNumberQuestion('How many years of work experience do you have with VMware?'), true);
+  assert.equal(D.isNumberQuestion('How many years of Customer Service experience do you currently have?'), true);
+  assert.equal(D.isNumberQuestion('Your notice period', { type: 'number', getAttribute: () => null }), true);
+  assert.equal(D.isNumberQuestion('Do you require visa sponsorship?'), false);
+  assert.equal(D.isNumberQuestion('What is your current salary?'), false);
+
+  assert.equal(D.numericAnswer('No'), '');
+  assert.equal(D.numericAnswer('Np'), '');
+  assert.equal(D.numericAnswer('6'), '6');
+  assert.equal(D.numericAnswer('6 years'), '6');
+  assert.equal(D.numericAnswer('2.5'), '2.5');
+  assert.equal(D.numericAnswer('Yes'), '');
+});
+
+test('boolAnswerFor: "currently inside the UAE" answers from the CV country', () => {
+  assert.equal(D.boolAnswerFor('Are you currently inside UAE?', BOOL_PROFILE), 'Yes');
+  assert.equal(D.boolAnswerFor('Are you currently in the United States?', BOOL_PROFILE), 'No');
+});
+
+test('notice period in days is converted from the CV value', () => {
+  const prof = { basics: { noticePeriod: '1 month' } };
+  assert.equal(D.resolveProfileValueForLabel('noticePeriod', prof, 'Notice period (in days)'), '30 days');
+  assert.equal(D.resolveProfileValueForLabel('noticePeriod', prof, 'Notice period (in months)'), '1 month');
+  assert.equal(D.resolveProfileValueForLabel('noticePeriod', prof, 'Notice period'), '1 month');
+  assert.equal(D.convertDuration('Immediately', 'days'), 'Immediately');
+});

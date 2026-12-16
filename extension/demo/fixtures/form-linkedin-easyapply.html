@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>LinkedIn Easy Apply — Additional Questions fixture</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; max-width: 640px; margin: 40px auto; color: #333; }
+    h2 { font-size: 20px; }
+    fieldset { border: 0; padding: 0; margin: 0 0 22px; }
+    legend, label.q { font-weight: 600; font-size: 14px; display: block; margin-bottom: 8px; }
+    input[type="text"], select, textarea { width: 100%; padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; box-sizing: border-box; }
+    .radios label { display: inline-flex; gap: 6px; margin-right: 18px; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <h2>Apply to etisalat talent — Additional Questions</h2>
+  <form id="easyApplyForm">
+    <fieldset>
+      <label class="q" for="q_largest">What is the largest B2B Learning &amp; Development contract you personally closed in the last 24 months?<span aria-hidden="true">*</span></label>
+      <input type="text" id="q_largest" name="q_largest" maxlength="20" required>
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="q_years">How many years of professional experience do you have in B2B sales or business development?<span aria-hidden="true">*</span></label>
+      <input type="text" id="q_years" name="q_years" required>
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="np_days">Notice period (in days)</label>
+      <input type="text" id="np_days" name="np_days">
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="np_months">Notice period (in months)</label>
+      <input type="text" id="np_months" name="np_months">
+    </fieldset>
+
+    <fieldset>
+      <legend>Have you personally sold Learning &amp; Development solutions to enterprise clients in the UAE?<span aria-hidden="true">*</span></legend>
+      <div class="radios">
+        <label><input type="radio" name="q_sold" value="Yes"> Yes</label>
+        <label><input type="radio" name="q_sold" value="No"> No</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Are you currently inside UAE?<span aria-hidden="true">*</span></legend>
+      <div class="radios">
+        <label><input type="radio" name="q_inside" value="Yes"> Yes</label>
+        <label><input type="radio" name="q_inside" value="No"> No</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Are you legally authorized to work in the United Arab Emirates?</legend>
+      <div class="radios">
+        <label><input type="radio" name="q_auth" value="Yes"> Yes</label>
+        <label><input type="radio" name="q_auth" value="No"> No</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <label class="q" for="q_edu">What is your highest level of education?</label>
+      <select id="q_edu" name="q_edu">
+        <option value="">Select</option>
+        <option>High School</option>
+        <option>Bachelor's Degree</option>
+        <option>Master's Degree</option>
+      </select>
+    </fieldset>
+  </form>
+</body>
+</html>

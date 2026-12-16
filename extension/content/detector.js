@@ -90,6 +90,34 @@
   }
 
   /*
+   * Where the application form actually is.
+   *
+   * Clearly an Easy Apply form opens as a modal over the job list, which keeps
+   * its own controls drawn underneath the dimmer: the tracker's row checkboxes
+   * (24 of them, "Select all", "Select Operations Manager") and its filter
+   * chips. They are real, visible controls — just not questions in THIS form —
+   * and they were listed in the widget and learned as "on". When a visible
+   * modal holds fillable controls, that modal is the only place to look.
+   */
+  function formScope(doc) {
+    const roots = [doc, ...collectRoots(doc)];
+    for (const root of roots) {
+      let nodes = [];
+      try { nodes = root.querySelectorAll('[role="dialog"], dialog[open], .artdeco-modal, [aria-modal="true"]'); } catch (_) { continue; }
+      for (const el of nodes) {
+        if (!el || !el.getBoundingClientRect) continue;
+        if (el.id === 'jaf-root' || (el.closest && el.closest('#jaf-root'))) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 40) continue;
+        let fields = [];
+        try { fields = el.querySelectorAll('input:not([type="hidden"]), select, textarea'); } catch (_) {}
+        if (fields.length) return el;
+      }
+    }
+    return null;
+  }
+
+  /*
    * Bot traps (\"honeypot\" fields).
    *
    * A form can carry a control no human is meant to touch: \"Please leave this
@@ -215,7 +243,8 @@
   function collectCandidates(doc) {
     const out = [];
     const seen = new Set();
-    const scopes = [doc, ...collectRoots(doc)];
+    const form = formScope(doc);
+    const scopes = form ? [form, ...collectRoots(form)] : [doc, ...collectRoots(doc)];
     const CANDIDATE_SEL = [
       'input',
       'textarea',
@@ -381,7 +410,7 @@
     const countryCanon = COUNTRY_SYNONYMS.find(([variants]) =>
       variants.some((v) => isSentenceSafeVariant(v) && padded.includes(' ' + v + ' '))
     );
-    if (countryCanon && /(born|citizen|national|based|located|resid|live|live in|from)/.test(n)) {
+    if (countryCanon && /(born|citizen|national|based|located|resid|live|live in|from|inside|currently in|present in|situated)/.test(n)) {
       const raw = optionCanon(b.country) || optionCanon(b.location) || optionCanon(b.citizenship);
       const myCanon = raw && raw !== 'yes' && raw !== 'no' ? raw : '';
       return myCanon === countryCanon[1] ? BOOL_YES : myCanon ? BOOL_NO : '';
@@ -478,6 +507,33 @@
    * Intelligently resolves a profile field key against profile.basics with
    * smart fallbacks (e.g. fullName <-> firstName + lastName, website <-> portfolio).
    */
+  /* Convert a duration answer ("1 month") into the unit a question asks for
+   * ("Notice period (in days)" → "30 days"). Anything without a number
+   * ("Immediately", "ASAP") is returned unchanged. */
+  function convertDuration(value, unit) {
+    const t = String(value == null ? '' : value).trim();
+    if (!t || !unit) return t;
+    const m = t.match(/^(\d+(?:\.\d+)?)\s*(day|days|week|weeks|month|months|year|years)?\b/i);
+    if (!m) return t;
+    const n = parseFloat(m[1]);
+    const src = (m[2] || 'days').toLowerCase().replace(/s$/, '');
+    const days = src === 'day' ? n : src === 'week' ? n * 7 : src === 'month' ? n * 30 : src === 'year' ? n * 365 : n;
+    const out = unit === 'days' ? days : unit === 'weeks' ? days / 7 : unit === 'months' ? days / 30 : days / 365;
+    const rounded = Math.round(out * 10) / 10;
+    const num = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    const word = rounded === 1 ? unit.replace(/s$/, '') : unit;
+    return `${num} ${word}`;
+  }
+
+  /* resolveProfileValue + the unit a question asks its answer in.
+   * "Notice period (in days)" is not filled with the raw "1 month". */
+  function resolveProfileValueForLabel(key, profile, label) {
+    const value = resolveProfileValue(key, profile);
+    if (!value || key !== 'noticePeriod') return value;
+    const unit = S.durationUnit ? S.durationUnit(label) : '';
+    return unit ? convertDuration(value, unit) : value;
+  }
+
   function resolveProfileValue(key, profile) {
     if (!profile || !profile.basics) return '';
     const b = profile.basics;
@@ -670,9 +726,9 @@
     if (container) {
       // 1. Legend
       const legend = container.querySelector('legend');
-      if (legend && legend.textContent.trim()) return legend.textContent.trim();
+      if (legend && legend.textContent.trim()) return cleanLabelText(legend.textContent);
       // 2. aria-label or aria-labelledby
-      if (container.getAttribute('aria-label')) return container.getAttribute('aria-label').trim();
+      if (container.getAttribute('aria-label')) return cleanLabelText(container.getAttribute('aria-label'));
       const labelledBy = container.getAttribute('aria-labelledby');
       if (labelledBy) {
         const root = ownRoot(first);
@@ -682,7 +738,7 @@
       // 3. Heading inside container
       const heading = container.querySelector('h1, h2, h3, h4, h5, [role="heading"], .label, .field-label, [class*="title"], [class*="label"], [class*="question"]');
       if (heading) {
-        const t = stripControlText(heading);
+        const t = cleanLabelText(stripControlText(heading));
         if (t && t.length > 2 && !isOptionText(t, radios)) return t;
       }
       // 3b. Table layouts (iCIMS/Taleo): the question lives in the row's
@@ -723,17 +779,47 @@
     return getLabelFor(first);
   }
 
+  /**
+   * A control that draws nothing is not a question.
+   *
+   * LinkedIn (and other design systems) keep a previous screen's tab strip and
+   * job rows in the page as zero-size checkboxes and radios: the `<input>` and
+   * its wrapper measure 0x0, and they used to arrive as real fields — "Saved ·
+   * 0", "Draft · 41", "Select Operations Manager" — which also got learned.
+   * A real control may hide its own input and draw the box in the label, so
+   * the label (and a role=radio/checkbox wrapper) counts as drawn too.
+   */
+  function rendersNothing(el) {
+    const drawn = (n) => {
+      if (!n || typeof n.getBoundingClientRect !== 'function') return false;
+      const r = n.getBoundingClientRect();
+      return r.width >= 2 && r.height >= 2;
+    };
+    if (drawn(el)) return false;
+    let proxy = null;
+    try { proxy = el.closest && el.closest('label'); } catch (_) {}
+    if (!proxy && el.id && el.ownerDocument && typeof CSS !== 'undefined' && CSS.escape) {
+      try { proxy = el.ownerDocument.querySelector('label[for="' + CSS.escape(el.id) + '"]'); } catch (_) {}
+    }
+    if (!proxy && el.closest) {
+      try { proxy = el.closest('[role="radio"], [role="checkbox"], [role="option"]'); } catch (_) {}
+    }
+    return !drawn(proxy);
+  }
+
   /** Radio buttons grouped by name (e.g. Yes/No "work authorization?").
    *  Grouping is per-root: radios in different trees (e.g. two widgets using
    *  the same name) are never merged into one group. */
   function collectRadioGroups(doc, ctx) {
     const groups = new Map();
-    const scopes = [doc, ...collectRoots(doc)];
+    const form = formScope(doc);
+    const scopes = form ? [form, ...collectRoots(form)] : [doc, ...collectRoots(doc)];
     for (let s = 0; s < scopes.length; s++) {
       for (const r of scopes[s].querySelectorAll('input[type="radio"]')) {
         const name = r.name || r.id;
         if (!name) continue;
         if (r.disabled) continue;
+        if (rendersNothing(r)) continue;
         const key = s + '::' + name; // scope index keeps groups root-local
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(r);
@@ -747,13 +833,22 @@
       const memList = (ctx && ctx.memory) || [];
       const res = S.classifyLabel(label, first.getAttribute('autocomplete') || '', memList);
       let value = '';
-      if (res.kind === 'profile') value = resolveProfileValue(res.profileKey, ctx && ctx.profile);
+      let kind = res.kind === 'profile' ? 'radio-profile' : res.kind === 'memory' ? 'radio-memory' : 'radio-other';
+      if (res.kind === 'profile') value = resolveProfileValueForLabel(res.profileKey, ctx && ctx.profile, label);
       if (res.kind === 'memory') {
         const m = memList.find((e) => e.id === res.memoryId);
         if (m) value = m.value;
       }
+      /* A Yes/No the user taught is used when the CV has no fact for it. */
+      if (!value && memList.length && typeof S.bestMemoryFor === 'function') {
+        const best = S.bestMemoryFor(label, memList);
+        if (best && best.value) {
+          value = best.value;
+          kind = 'radio-memory';
+        }
+      }
       out.push({
-        kind: res.kind === 'profile' ? 'radio-profile' : res.kind === 'memory' ? 'radio-memory' : 'radio-other',
+        kind,
         label,
         labelKey: S.normalizeText(label),
         radios,
@@ -784,8 +879,8 @@
     const fromContainer = () => {
       if (!container) return '';
       const legend = container.querySelector('legend');
-      if (legend && legend.textContent.trim()) return legend.textContent.trim();
-      if (container.getAttribute('aria-label')) return container.getAttribute('aria-label').trim();
+      if (legend && legend.textContent.trim()) return cleanLabelText(legend.textContent);
+      if (container.getAttribute('aria-label')) return cleanLabelText(container.getAttribute('aria-label'));
       const labelledBy = container.getAttribute('aria-labelledby');
       if (labelledBy) {
         const root = ownRoot(box);
@@ -806,7 +901,7 @@
         const t = stripControlText(wrap);
         if (t) return t;
       }
-      if (box.getAttribute('aria-label')) return box.getAttribute('aria-label').trim();
+      if (box.getAttribute('aria-label')) return cleanLabelText(box.getAttribute('aria-label'));
       const labelledby = box.getAttribute('aria-labelledby');
       if (labelledby) {
         const root = ownRoot(box);
@@ -836,7 +931,7 @@
       const viaContainer = fromContainer();
       if (viaContainer) return viaContainer;
       if (box.name && !/^c[bp]?\d|checkbox|check$/i.test(box.name)) return humanize(box.name);
-      if (box.getAttribute('aria-label')) return box.getAttribute('aria-label').trim();
+      if (box.getAttribute('aria-label')) return cleanLabelText(box.getAttribute('aria-label'));
       // Last resort: first option text is wrong but better than nothing.
       if (wrap) {
         const t = stripControlText(wrap);
@@ -881,10 +976,12 @@
 
   function collectCheckboxGroups(doc, ctx) {
     const groups = new Map();
-    const scopes = [doc, ...collectRoots(doc)];
+    const form = formScope(doc);
+    const scopes = form ? [form, ...collectRoots(form)] : [doc, ...collectRoots(doc)];
     for (let s = 0; s < scopes.length; s++) {
       for (const cb of scopes[s].querySelectorAll('input[type="checkbox"]')) {
         if (cb.disabled) continue;
+        if (rendersNothing(cb)) continue;
         // Never touch our own widget's checkboxes.
         if (cb.closest && cb.closest('#jaf-root')) continue;
         // Never touch CAPTCHA challenges (reCAPTCHA/hCaptcha/Turnstile):
@@ -907,6 +1004,9 @@
       const label = getCheckboxGroupLabel(first, boxes);
       if (!label || label.length < 3) continue;
       if (/^show\s*$|^show password$|^remember me$|^toggle$/i.test(label)) continue;
+      /* The job list's own filters are not questions either: "Filter by Easy
+       * Apply" and "Sort by date" sat in the widget and were learned as "on". */
+      if (isSiteSearchControl(first, label)) continue;
       const memList = (ctx && ctx.memory) || [];
       const res = S.classifyLabel(label, first.getAttribute('autocomplete') || '', memList);
       const options = boxes.map((b) => ({ el: b, text: getCheckboxOptionText(b) }));
@@ -915,7 +1015,7 @@
         label,
         labelKey: S.normalizeText(label),
         boxes: options,
-        value: res.kind === 'profile' ? resolveProfileValue(res.profileKey, ctx && ctx.profile) : (res.kind === 'memory' ? ((memList.find((e) => e.id === res.memoryId) || {}).value || '') : ''),
+        value: res.kind === 'profile' ? resolveProfileValueForLabel(res.profileKey, ctx && ctx.profile, label) : (res.kind === 'memory' ? ((memList.find((e) => e.id === res.memoryId) || {}).value || '') : ''),
         profileKey: res.kind === 'profile' ? res.profileKey : null,
         memoryId: res.kind === 'memory' ? res.memoryId : null,
         sensitive: S.isSensitiveLabel(label),
@@ -1027,10 +1127,31 @@
     const now = Date.now();
     const c = labelCache.get(el);
     if (c && now - c.at < LABEL_CACHE_TTL_MS) return c.label;
-    const label = computeLabelFor(el);
+    const label = cleanLabelText(computeLabelFor(el));
     if (labelCache.size > 800) labelCache.clear(); // bound memory on huge pages
     labelCache.set(el, { label, at: now });
     return label;
+  }
+
+  /*
+   * Flatten and clean a question label.
+   *
+   * ATS forms put their form markers INSIDE the label. LinkedIn's Easy Apply
+   * wraps the question and a screen-reader-only "Required" in the same
+   * <label>, so the text read "Whats your Notice Period (in Weeks)? / Required"
+   * — the widget showed the marker, and the answer was remembered
+   * under a key that the same question loses as soon as it is Optional, so the
+   * memory never matched it again. The marker is not part of the question.
+   */
+  function cleanLabelText(raw) {
+    const flat = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+    if (!flat) return '';
+    const stripped = flat
+      // A trailing asterisk/dagger is the required marker on its own.
+      .replace(/[\s*•·\u2020\u2021]+$/, '')
+      .replace(/[\s*•·:;,\u2013\u2014-]*(?:\(\s*)?(?:required|optional|mandatory)(?:\s*\))?[\s*•·]*$/i, '')
+      .trim();
+    return stripped || flat;
   }
   const labelCache = new WeakMap();
   const LABEL_CACHE_TTL_MS = 1500;
@@ -1421,7 +1542,20 @@
 
     if (res.kind === 'profile') {
       profileKey = res.profileKey;
-      profileValue = resolveProfileValue(profileKey, ctx && ctx.profile);
+      profileValue = resolveProfileValueForLabel(profileKey, ctx && ctx.profile, label);
+      /*
+       * No fact in the CV for this question, but the user already taught the
+       * answer: a remembered answer to the same question wins. Without this a
+       * "How many years of …?" that was learned still read as an empty profile
+       * value and was skipped on the next application.
+       */
+      if (!profileValue && memList.length && typeof S.bestMemoryFor === 'function') {
+        const best = S.bestMemoryFor(label, memList);
+        if (best && best.value) {
+          memoryValue = best.value;
+          kind = 'memory';
+        }
+      }
     } else if (res.kind === 'memory') {
       const m = memList.find((e) => e.id === res.memoryId);
       if (m) memoryValue = m.value;
@@ -2259,8 +2393,12 @@
       for (let i = 0; i < chars.length; i++) {
         const ch = chars[i];
         keyEvents(el, ch);
-        /* A slip, then the Backspace that fixes it (~2% of letters). */
-        const slip = /[a-z]/i.test(ch) && Math.random() < 0.02;
+        /*
+         * A slip, then the Backspace that fixes it (~2% of letters) — only in a
+         * long text answer. In a short one ("No", "6", a name) a slip that the
+         * page's own handler eats leaves "Np" in the box.
+         */
+        const slip = v.length >= 14 && /[a-z]/i.test(ch) && Math.random() < 0.02;
         if (slip) {
           const wrong = NEIGHBOURS[ch.toLowerCase()] || ch;
           typedText += wrong;
@@ -2378,8 +2516,13 @@
     if (opts && opts.human && isTypeable(el) && !isCaptchaField(el) && !isDateField(el)) {
       const typed = await typeHuman(el, value);
       if (typed) return true;
-      if (!String(el.value || '').trim()) return fillElement(el, value);
-      return true;
+      /*
+       * Typing did not leave the answer in the box (a slip, a mask, a
+       * maxlength). Write it properly instead of reporting success: a real
+       * LinkedIn application kept the slip "Np" this way.
+       */
+      Log.skip(`typeHuman ended wrong — setting "${String(value).slice(0, 40)}" directly`);
+      return fillElement(el, value);
     }
     return fillElement(el, value);
   }
@@ -2679,8 +2822,8 @@
 
   /** Fill a radio group: click the option whose label matches `value`. */
   function radioOptionText(r) {
-    // Wrapping <label> is the common case; label[for] and aria-label cover
-    // table layouts (iCIMS/Taleo) and aria-only widgets.
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    // Wrapping <label> is the common case; label[for] covers table layouts.
     const wrap = r.closest('label');
     if (wrap) {
       const t = stripControlText(wrap);
@@ -2695,9 +2838,23 @@
         if (t) return t;
       }
     }
-    const aria = r.getAttribute('aria-label');
-    if (aria && aria.trim()) return aria.trim();
-    return String(r.value || '');
+    /*
+     * LinkedIn's Yes/No radio has an EMPTY label[for] and puts the word in a
+     * <p> beside the control, while aria-label holds the QUESTION:
+     *   <div><input type=radio aria-label="Do you have a degree?"><label for=…></label></div>
+     *   <div><p>Yes</p></div>
+     */
+    let node = r;
+    for (let i = 0; i < 4 && node; i++, node = node.parentElement) {
+      const sib = node.nextElementSibling;
+      const t = sib ? clean(sib.textContent) : '';
+      if (t && t.length <= 24) return t;
+    }
+    const aria = clean(r.getAttribute('aria-label'));
+    const inGroup = r.closest && r.closest('fieldset, [role="radiogroup"], [role="group"]');
+    if (aria && !inGroup) return aria;
+    const v = String(r.value || '').trim();
+    return /^(on|off)$/i.test(v) ? '' : v;
   }
 
   function fillRadioGroup(group, value) {
@@ -2714,9 +2871,42 @@
     radio.dispatchEvent(new Event('change', { bubbles: true }));
     setFilling(false);
     return true;
+    /* Both the click and the explicit change stay inside the flag: a change
+     * fired after it was our own fill, and the learning listener saved every
+     * auto-filled Yes/No as if the user had answered it. */
   }
 
   /** Flash a filled field so the user sees what changed. */
+  /*
+   * A number question only takes a number.
+   *
+   * "How many years of work experience do you have with X?" is a text box on
+   * LinkedIn, and a Yes/No fact from the CV ("No") was typed into it — then
+   * learned — on a real application. The question kind says it wants a number,
+   * so anything that is not one is refused.
+   */
+  function isNumberQuestion(label, el) {
+    if (el) {
+      const type = String(el.type || '').toLowerCase();
+      const mode = String((el.getAttribute && el.getAttribute('inputmode')) || '').toLowerCase();
+      if (type === 'number' || mode === 'numeric' || mode === 'decimal') return true;
+    }
+    try {
+      if (globalThis.SchemaLib && globalThis.SchemaLib.questionKind) {
+        return globalThis.SchemaLib.questionKind(label || '') === 'number';
+      }
+    } catch (_) {}
+    return /\b(how many|how much|number of)\b/i.test(String(label || ''));
+  }
+
+  /* The number in an answer, or '' when there is none ("No" → ''). */
+  function numericAnswer(value) {
+    const t = String(value == null ? '' : value).trim();
+    if (!t) return '';
+    const m = t.match(/-?\d+(?:\.\d+)?/);
+    return m ? m[0] : '';
+  }
+
   function highlight(el) {
     if (!el || el.nodeType !== 1) return;
     const prev = el.style.outline;
@@ -2735,13 +2925,7 @@
   function getAvailableOptions(target) {
     if (!target) return [];
     if (target.radios && Array.isArray(target.radios)) {
-      return target.radios
-        .map((r) => {
-          const lab = r.closest('label');
-          const t = lab ? stripControlText(lab) : '';
-          return t || r.value || '';
-        })
-        .filter(Boolean);
+      return target.radios.map((r) => radioOptionText(r)).filter(Boolean);
     }
     // Checkbox groups: option text of each box (Yes/No singletons included).
     if (target.boxes && Array.isArray(target.boxes)) {
@@ -2945,8 +3129,13 @@
     getCheckboxOptionText,
     planCheckboxPicks,
     fillCheckboxGroup,
+    getRadioGroupLabel,
     getLabelFor,
+    cleanLabelText,
     isSiteSearchControl,
+    isNumberQuestion,
+    numericAnswer,
+    rendersNothing,
     stripControlText,
     optionCanon,
     classify,
@@ -2972,6 +3161,8 @@
     getAvailableOptions,
     highlight,
     resolveProfileValue,
+    resolveProfileValueForLabel,
+    convertDuration,
     boolAnswerFor,
     totalExperienceYears,
     fillResumeUpload,

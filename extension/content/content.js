@@ -351,7 +351,10 @@
     for (const g of radioGroups) out.push(g);
     for (const g of checkboxGroups) out.push(g);
     for (const p of Object.keys(childRows)) out.push(...childRows[p]);
-    return out;
+    /* The page's own search/filter boxes are not questions in this form: they
+     * can never be filled, and they made the popup count fields that are not
+     * there (LinkedIn's top-bar search showed as two extra "Search" rows). */
+    return out.filter((r) => r.kind !== 'search');
   }
 
   /* DOM refs can't cross postMessage — send plain metadata instead. */
@@ -708,6 +711,7 @@
       if (r.kind === 'profile' || r.kind === 'select-profile' || r.kind === 'radio-profile' || r.kind === 'checkbox-profile') profileN++;
       else if (r.kind === 'memory' || r.kind === 'radio-memory' || r.kind === 'checkbox-memory') memoryN++;
       else if (r.kind === 'question') questionN++;
+      else if (S.isQuestionRow && S.isQuestionRow(r)) questionN++;
       else if (!r.sensitive && !/^(resume|consent|checkbox-consent|search)$/.test(r.kind)) unknownN++;
     }
     return {
@@ -858,6 +862,13 @@
 
   function looksLikeJunkAnswer(text) {
     return junkAnswer(text) !== '';
+  }
+
+  /* The question side: a label of "asdfgh" or "test" is not a question. */
+  function junkLabel(text) {
+    const S = globalThis.SchemaLib;
+    if (S && typeof S.junkLabelReason === 'function') return S.junkLabelReason(text);
+    return '';
   }
 
   function shouldFill(el, overwrite) {
@@ -1125,6 +1136,16 @@
       if (!value) {
         jafLog('skip', `field "${lbl}" (kind=${f.kind}) SKIP: no value in profile/memory`);
         continue;
+      }
+      /* A number question only takes a number: "No" typed into "How many years
+       * of work experience…" was a wrong answer on a real LinkedIn form. */
+      if (D.isNumberQuestion && D.isNumberQuestion(lblAll, f.el)) {
+        const num = D.numericAnswer ? D.numericAnswer(value) : '';
+        if (!num) {
+          jafLog('skip', `field "${lbl}" SKIP: asks for a number, "${String(value).slice(0, 30)}" is not one`);
+          continue;
+        }
+        value = num;
       }
       if (!shouldFill(f.el, overwrite)) {
         const cur = String(f.el && f.el.value || '').trim().slice(0, 40);
@@ -1493,7 +1514,12 @@
       (e) => {
         if (!settings || !settings.autofill.learn) return;
         const path = e.composedPath ? e.composedPath() : null;
-        scheduleCapture(path && path.length ? path[0] : e.target);
+        const target = path && path.length ? path[0] : e.target;
+        if (target && String(target.type || '').toLowerCase() === 'radio') {
+          captureRadio(target);
+          return;
+        }
+        scheduleCapture(target);
       },
       true
     );
@@ -1508,13 +1534,124 @@
   }
 
   /* What an element actually holds, for the types that have no `.value`. */
+  /*
+   * The text of the answer a radio/checkbox shows. LinkedIn puts it in a
+   * sibling `label[for=id]`, not in a wrapping label, so the old read fell
+   * through to the input's `value` and every Yes/No was learned as "on".
+   */
+  function optionTextFor(el) {
+    if (!el) return '';
+    const doc = el.ownerDocument || document;
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    let lab = el.closest ? el.closest('label') : null;
+    if (!lab && el.id) {
+      try { lab = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]'); } catch (_) {}
+    }
+    let text = lab ? clean(D.stripControlText(lab)) : '';
+    if (!text) {
+      const by = el.getAttribute && el.getAttribute('aria-labelledby');
+      if (by) {
+        try {
+          const n = doc.getElementById(by.split(/\s+/)[0]);
+          if (n) text = clean(n.textContent);
+        } catch (_) {}
+      }
+    }
+    if (!text) {
+      /*
+       * LinkedIn's Yes/No radio has an EMPTY label[for] and puts the word in a
+       * <p> beside the control:
+       *   <div><input type=radio aria-label="Do you have a degree?"><label for=…></label></div>
+       *   <div><p>Yes</p></div>
+       * so read the next sibling's short text while walking up from the input.
+       */
+      let node = el;
+      for (let i = 0; i < 4 && node && !text; i++, node = node.parentElement) {
+        const sib = node.nextElementSibling;
+        const t = sib ? clean(sib.textContent) : '';
+        if (t && t.length <= 24) text = t;
+      }
+    }
+    if (!text) {
+      /* aria-label is the option only when there is no question group around
+       * it. Inside a group LinkedIn makes it the QUESTION, so never use it. */
+      const own = clean(el.getAttribute && el.getAttribute('aria-label'));
+      const inGroup = el.closest && el.closest('fieldset, [role="radiogroup"], [role="group"]');
+      if (own && !inGroup) text = own;
+    }
+    if (/^(on|off)$/i.test(text)) return '';
+    return text.length > 60 ? '' : text;
+  }
+
   function capturedValue(el) {
     if (!el) return '';
     if (el.isContentEditable === true || el.getAttribute('contenteditable') != null) {
       return String(el.textContent || '').trim();
     }
+    /*
+     * A <select>'s value is often an internal id, not the answer the user
+     * picked. LinkedIn's Easy Apply dropdowns use
+     * `value="urn:li:fsd_formElementOption:1"` for the visible option “Yes”,
+     * so learning saved that id as the remembered answer. The visible option
+     * text is the answer.
+     */
+    if (el.tagName === 'SELECT' && el.options && el.selectedIndex >= 0) {
+      const opt = el.options[el.selectedIndex];
+      const txt = String((opt && (opt.textContent || opt.text)) || '').replace(/\s+/g, ' ').trim();
+      if (txt) return txt;
+    }
+    /*
+     * A radio or checkbox stores "on", not the answer: LinkedIn's resume list
+     * and its Yes/No groups keep the chosen text in the label, so learning
+     * saved "on" for every one of them.
+     */
+    if (el.type === 'radio' || el.type === 'checkbox') {
+      const v = String(el.value == null ? '' : el.value).trim();
+      if (!v || /^(on|off|true|false|1|0)$/i.test(v)) {
+        /* The input's own value is just "on": return the option's word, or
+         * nothing at all — never "on", which was being saved as an answer. */
+        return optionTextFor(el);
+      }
+    }
     if (el.value != null && String(el.value).trim()) return String(el.value).trim();
     return String(el.textContent || '').trim();
+  }
+
+  /*
+   * A radio choice is the answer to its GROUP's question, and it is learned
+   * the same way a typed answer is: pick Yes on "Do you hold a UAE driving
+   * licence?" once and the next form asking that exact question gets Yes.
+   * scheduleCapture skips radio inputs (their value is "on"), so a manual
+   * Yes/No choice was never remembered unless the user pressed "Learn
+   * answers".
+   */
+  async function captureRadio(el) {
+    if (!settings || !settings.autofill || settings.autofill.learn === false) return;
+    if (window.__jafFilling) return;
+    try {
+      const name = el.name || el.id;
+      if (!name) return;
+      const doc = el.ownerDocument || document;
+      const group = Array.from(doc.querySelectorAll('input[type="radio"]')).filter((r) => (r.name || r.id) === name);
+      if (!group.length) return;
+      const label = D.getRadioGroupLabel ? D.getRadioGroupLabel(group) : '';
+      const value = el.checked ? optionTextFor(el) : '';
+      if (!label || !value) return;
+      if (S.isSensitiveLabel(label) || S.isSensitiveLabel(value)) return;
+      if (D.isHoneypot(el)) return;
+      if (D.isSiteSearchControl(el, label)) return;
+      if (junkLabel(label)) return;
+      const junk = junkAnswer(value);
+      if (junk) return;
+      const key = `${S.normalizeText(label)}|${value.toLowerCase()}`;
+      const now = Date.now();
+      if (now - (recentSaves.get(key) || 0) < RECENT_SAVE_MS) return;
+      recentSaves.set(key, now);
+      await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value, source: 'captured' });
+      memory = await St.getMemory();
+      jafLog('ok', `learned "${String(label).slice(0, 60)}" = "${value}"`);
+      scan();
+    } catch (_) {}
   }
 
   async function doCapture(el) {
@@ -1556,6 +1693,12 @@
       W.toast(`Not saved — "${String(value).slice(0, 20)}" is ${junk}`);
       return;
     }
+    const badQuestion = junkLabel(label);
+    if (badQuestion) {
+      jafLog('skip', `not learned: the question "${String(label).slice(0, 40)}" is ${badQuestion}`);
+      W.toast(`Not saved — the question "${String(label).slice(0, 20)}" is ${badQuestion}`);
+      return;
+    }
     /*
      * Only an identical (label, value) saved moments ago is skipped — the same
      * field fires both `change` and `focusout`. The old guard dropped every
@@ -1585,21 +1728,38 @@
     if (row.radios) {
       const checked = row.radios.find((r) => r.checked);
       if (checked) {
-        const lab = checked.closest('label');
-        value = lab ? D.stripControlText(lab) : String(checked.value || '');
+        value = optionTextFor(checked);
+        /* Never learn "on": an input's default value is not an answer. */
+        if (!value) return 0;
       }
     } else if (row.boxes) {
       const picked = (row.boxes || []).filter((b) => b.el.checked).map((b) => b.text || b.el.value || 'Yes');
       value = picked.join(', ');
       if (!picked.length) return 0;
     } else if (row.el) {
-      value = row.el.isContentEditable ? String(row.el.textContent || '') : String(row.el.value || '');
+      value = capturedValue(row.el);
     }
     value = String(value || '').trim();
     if (!value || S.isSensitiveLabel(value)) return 0;
+    /* A checkbox/radio input's default value is not an answer. */
+    if (/^(on|off)$/i.test(value)) return 0;
+    /* A number question remembers a number, not "No" (and learns "6 years" as "6"). */
+    if (D.isNumberQuestion && D.isNumberQuestion(label)) {
+      const num = D.numericAnswer ? D.numericAnswer(value) : '';
+      if (!num) {
+        jafLog('skip', `not learned: "${value.slice(0, 40)}" is not a number for a number question`);
+        return 0;
+      }
+      value = num;
+    }
     const junk = junkAnswer(value);
     if (junk) {
       jafLog('skip', `not learned: "${value.slice(0, 40)}" is ${junk}`);
+      return 0;
+    }
+    const badQuestion = junkLabel(label);
+    if (badQuestion) {
+      jafLog('skip', `not learned: the question "${label.slice(0, 40)}" is ${badQuestion}`);
       return 0;
     }
     await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value, source: 'learned' });
@@ -1609,6 +1769,10 @@
 
   /* Learn every answer typed into THIS frame's fields. */
   async function learnLocalAll() {
+    /* Read the page again first: a form opened a moment ago (a modal, a next
+     * step) is not in the list yet, and learning from a stale list is how
+     * "Learn my answers" said "Nothing to learn" over a filled form. */
+    scan();
     let n = 0;
     for (const f of fields) {
       if (f.sensitive) continue;
@@ -1649,7 +1813,9 @@
     const remember = (label, value) => {
       const text = String(value || '').trim();
       if (!label || !text || text.length > 300) return;
+      if (/^(on|off)$/i.test(text)) return; // a checkbox's default value is not an answer
       if (looksLikeJunkAnswer(text)) return; // a refusal or a repeated blob is not an answer
+      if (junkLabel(label)) return; // "asdfgh" is not a question
       if (S.isSensitiveLabel(label) || S.isSensitiveLabel(text)) return;
       if (PREFILL_SKIP_RE.test(label)) return;
       fresh.push({ labelKey: S.normalizeText(label), label, value: text, source: 'prefilled' });
@@ -1676,12 +1842,15 @@
       if (g.sensitive) continue;
       const chosen = (g.radios || []).find((r) => r.checked);
       if (!chosen) continue;
-      const lab = chosen.closest('label');
-      remember(g.label, lab ? D.stripControlText(lab) : String(chosen.value || ''));
+      /* Never learn our own output: a radio we ticked is not the user's answer.*/
+      if (filledByUs.has(chosen)) continue;
+      /* The option's visible word ("Yes"/"No"), never the input's "on". */
+      const txt = optionTextFor(chosen);
+      if (txt) remember(g.label, txt);
     }
     for (const g of checkboxGroups) {
       if (g.sensitive || g.kind === 'checkbox-consent') continue;
-      const picked = (g.boxes || []).filter((b) => b.el && b.el.checked)
+      const picked = (g.boxes || []).filter((b) => b.el && b.el.checked && !filledByUs.has(b.el))
         .map((b) => String(b.text || (b.el && b.el.value) || '').trim())
         .filter(Boolean);
       if (!picked.length) continue;
@@ -2437,6 +2606,12 @@
       jafLog('skip', `taught value refused for "${label.slice(0, 40)}": ${junk}`);
       return 0;
     }
+    const badQuestion = junkLabel(label);
+    if (badQuestion) {
+      W.toast(`Not saved — the question "${label.slice(0, 20)}" is ${badQuestion}`);
+      jafLog('skip', `taught question refused: "${label.slice(0, 40)}" is ${badQuestion}`);
+      return 0;
+    }
     let filled = 0;
     if (r.el && D.fillElement(r.el, text)) {
       filledByUs.add(r.el);
@@ -2577,73 +2752,166 @@
        */
       if (!activeHere()) {
         jafLog('skip', `idle — ${idleReason()}`);
+        /*
+         * A single-page app can turn this tab into a job page WITHOUT a
+         * reload: LinkedIn's job list swaps the address to /jobs/view/… and
+         * draws the posting (and its Easy Apply modal) beside the list. The
+         * old code decided once at load and then stayed idle for the life of
+         * the tab — no scan, no widget, 0 fields in the popup, and “Nothing to
+         * learn” on a form full of answers. Keep watching the address so the
+         * tab wakes up when it becomes a job page.
+         */
+        watchUrlChanges();
         return;
       }
-      attachLearning();
-
-      // Re-scan when the DOM changes (SPAs, multi-step forms).
-      // Ignore mutations inside our own widget/toasts — without this guard,
-      // every render/toast re-triggers the observer and we rescan in an
-      // endless 900ms loop for the whole page lifetime.
-      const isOwnMutation = (m) => {
-        const t = m.target;
-        if (!t || t.nodeType !== 1) return true;
-        const root = widget && widget.root;
-        return (
-          t.id === 'jaf-root' ||
-          (root && (t === root || root.contains(t))) ||
-          (t.classList && t.classList.contains('jaf-toast'))
-        );
-      };
-      let lastFieldCount = 0;
-      const rescan = debounce((mutations) => {
-        if (mutations && mutations.length && mutations.every(isOwnMutation)) return;
-        if (hasCandidates()) {
-          const prevCount = lastFieldCount;
-          scan();
-          lastFieldCount = fields.length + radioGroups.length;
-          // Only auto-fill if new fields appeared (SPA navigated to a new step).
-          // Filling on every scan causes an infinite loop: fill → DOM change → scan → fill…
-          if (settings && settings.autofill && settings.autofill.onLoad && lastFieldCount > prevCount) {
-            // Cooldown: busy SPA pages mutate constantly, and each new step
-            // re-triggering a full fill+AI pass wastes work and keeps toasting.
-            const now = Date.now();
-            if (now - lastAutoFillAt < 8000) return;
-            lastAutoFillAt = now;
-            fillAll(true).then((n) => {
-              if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
-            });
-          }
-        }
-      }, 900);
-
-      // Observe a root for added/removed subtrees; forwards to the debounced rescan.
-      const observeRoot = (root) =>
-        new MutationObserver(rescan).observe(root, { childList: true, subtree: true });
-      observeRoot(document.documentElement);
-
-      // Shadow roots: widgets add/remove fields inside their shadow tree when
-      // you navigate wizard steps, so watch each discovered root too.
-      for (const r of D.collectRoots(document)) observeRoot(r);
-
-      window.addEventListener('popstate', () => rescan());
-
-      if (hasCandidates() || !isTopFrame) {
-        scan();
-        if (settings.autofill.onLoad) {
-          lastAutoFillAt = Date.now();
-          setTimeout(() => {
-            fillAll(true).then((n) => {
-              if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
-            });
-          }, 700);
-          if (settings.autofill.autoAnswerAI && settings.llm.enabled && settings.llm.model) {
-            setTimeout(() => answerQuestions(), 1800);
-          }
-        }
-      }
+      watchUrlChanges();
+      startWatching();
     });
     return initReady;
+  }
+
+  /* ---------------------- automatic work lifecycle ----------------------
+   * The observer, the learning hooks and the first scan were written straight
+   * into init(), so they could only ever start once, at load. They live here
+   * now, so a client-side navigation into a job page can start them late and a
+   * navigation away can stop them.
+   */
+
+  let watching = false;
+  let pageObservers = [];
+  let lastFieldCount = 0;
+
+  /* Ignore mutations inside our own widget/toasts — without this guard, every
+   * render/toast re-triggers the observer and we rescan in an endless 900 ms
+   * loop for the whole page lifetime. */
+  function isOwnMutation(m) {
+    const t = m.target;
+    if (!t || t.nodeType !== 1) return true;
+    const root = widget && widget.root;
+    return (
+      t.id === 'jaf-root' ||
+      (root && (t === root || root.contains(t))) ||
+      (t.classList && t.classList.contains('jaf-toast'))
+    );
+  }
+
+  function rescan(mutations) {
+    if (mutations && mutations.length && mutations.every(isOwnMutation)) return;
+    if (!hasCandidates()) return;
+    const prevCount = lastFieldCount;
+    scan();
+    lastFieldCount = fields.length + radioGroups.length;
+    // Only auto-fill if new fields appeared (SPA navigated to a new step).
+    // Filling on every scan causes an infinite loop: fill → DOM change → scan → fill…
+    if (settings && settings.autofill && settings.autofill.onLoad && lastFieldCount > prevCount) {
+      // Cooldown: busy SPA pages mutate constantly, and each new step
+      // re-triggering a full fill+AI pass wastes work and keeps toasting.
+      const now = Date.now();
+      if (now - lastAutoFillAt < 8000) return;
+      lastAutoFillAt = now;
+      fillAll(true).then((n) => {
+        if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
+      });
+    }
+  }
+
+  const debouncedRescan = debounce(rescan, 900);
+
+  /* Attach the observer, learn from the page and scan. Safe to call twice. */
+  function startWatching() {
+    if (watching) return;
+    watching = true;
+    attachLearning();
+    const observeRoot = (root) => {
+      try {
+        const obs = new MutationObserver(debouncedRescan);
+        obs.observe(root, { childList: true, subtree: true });
+        pageObservers.push(obs);
+      } catch (_) {}
+    };
+    observeRoot(document.documentElement);
+    // Shadow roots: widgets add/remove fields inside their shadow tree when
+    // you navigate wizard steps, so watch each discovered root too.
+    for (const r of D.collectRoots(document)) observeRoot(r);
+
+    if (hasCandidates() || !isTopFrame) {
+      scan();
+      if (isTopFrame && settings.autofill.onLoad) {
+        lastAutoFillAt = Date.now();
+        setTimeout(() => {
+          fillAll(true).then((n) => {
+            if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
+          });
+        }, 700);
+        if (settings.autofill.autoAnswerAI && settings.llm.enabled && settings.llm.model) {
+          setTimeout(() => answerQuestions(), 1800);
+        }
+      }
+    }
+  }
+
+  /* The tab left the job page (or got blocked): stop looking and clear the stale
+   * rows, so the popup and the widget never show another page's fields. */
+  function stopWatching() {
+    if (!watching) return;
+    watching = false;
+    for (const obs of pageObservers) { try { obs.disconnect(); } catch (_) {} }
+    pageObservers = [];
+    fields = [];
+    radioGroups = [];
+    checkboxGroups = [];
+    lastFieldCount = 0;
+    lastRenderSig = '';
+    if (widget) {
+      try { widget.root.remove(); } catch (_) {}
+      widget = null;
+    }
+  }
+
+  /*
+   * Address watch. LinkedIn's two-pane jobs view opens a posting by client-side
+   * routing: the address becomes /jobs/view/<id> and the posting (plus its
+   * Easy Apply modal) is drawn into the page, with no reload and therefore no
+   * fresh init(). Nothing in the extension used to notice, so it stayed idle on
+   * a page it should fill and learn on. pushState/replaceState are wrapped, and
+   * a slow poll covers the SPAs that swap content without touching history.
+   */
+  let lastSeenUrl = '';
+  let urlWatchStarted = false;
+
+  function checkUrlChange() {
+    if (location.href === lastSeenUrl) return;
+    lastSeenUrl = location.href;
+    if (!settings || !isEnabled()) return;
+    if (activeHere()) {
+      startWatching();
+      scan();
+      return;
+    }
+    if (watching) {
+      stopWatching();
+      jafLog('skip', `idle — ${idleReason()}`);
+    }
+  }
+
+  function watchUrlChanges() {
+    if (urlWatchStarted) return;
+    urlWatchStarted = true;
+    lastSeenUrl = location.href;
+    try {
+      for (const name of ['pushState', 'replaceState']) {
+        const original = history[name];
+        if (typeof original !== 'function') continue;
+        history[name] = function () {
+          const out = original.apply(this, arguments);
+          try { checkUrlChange(); } catch (_) {}
+          return out;
+        };
+      }
+    } catch (_) {}
+    window.addEventListener('popstate', checkUrlChange);
+    window.addEventListener('hashchange', checkUrlChange);
+    setInterval(checkUrlChange, 1500);
   }
 
   /* ------------------------------ login walls ------------------------------ */

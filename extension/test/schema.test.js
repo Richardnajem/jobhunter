@@ -257,3 +257,58 @@ test('questionKind routes an answer strategy', () => {
   assert.equal(S.questionKind('Tell us about a challenge you solved'), 'text');
   assert.equal(S.questionKind(''), 'text');
 });
+
+/*
+ * A question keeps its question mark.
+ *
+ * classifyLabel used to test isQuestionLabel on the normalized label, which
+ * has already dropped the '?'. A long screening question then fell through to
+ * a weak single-word profile match: "…contract you closed in the last 24
+ * months?" became last name (from "last"), and "…for a role based in Dubai…"
+ * became location (from "based in").
+ */
+test('long screening questions stay questions, not weak keyword matches', () => {
+  assert.equal(classify('What is the largest B2B Learning & Development contract you personally closed in the last 24 months?*').kind, 'question');
+  assert.equal(classify('What is your salary budget expectation for a role based in Dubai, and would you be comfortable with it?*').kind, 'question');
+  assert.equal(classify('How many years of professional experience do you have in B2B sales or business development?*').kind, 'question');
+  // Short questions that ARE about a profile field still map to it.
+  assert.equal(classify('Do you have valid UAE driving license?*').profileKey, 'drivingLicense');
+  assert.equal(classify('What is your notice period?').profileKey, 'noticePeriod');
+  assert.equal(classify('How many years of experience do you have?').profileKey, 'yearsExperience');
+});
+
+test('isQuestionRow counts question-labelled groups as questions', () => {
+  assert.equal(S.isQuestionRow({ kind: 'radio-other', label: 'Have you personally sold L&D solutions?' }), true);
+  assert.equal(S.isQuestionRow({ kind: 'radio-other', label: 'Preferred start month' }), false);
+  assert.equal(S.isQuestionRow({ kind: 'question', label: 'Anything else?' }), true);
+});
+
+/*
+ * A saved answer to the same question is filled again — even when the form
+ * drops the question mark. A weak one-word profile match used to come first,
+ * so a saved screening question was not reused.
+ */
+test('a saved answer to the exact same question wins over a weak profile match', () => {
+  const q = 'What is the largest B2B Learning & Development contract you personally closed in the last 24 months';
+  const memory = [{ id: 'm1', labelKey: S.normalizeText(q), label: q, value: '5M AED' }];
+  const res = classify(q, '', memory);
+  assert.equal(res.kind, 'memory');
+  assert.equal(res.memoryId, 'm1');
+  assert.equal(classify(q + '?*', '', memory).kind, 'memory');
+});
+
+/*
+ * Notice period in days and in months are two questions with two answers:
+ * they never share a saved answer, and each keeps its own key.
+ */
+test('notice period questions keep their unit apart', () => {
+  assert.equal(S.questionKey('Notice period (in days)'), 'notice period in days');
+  assert.equal(S.questionKey('Notice period (in months)'), 'notice period in months');
+  assert.equal(S.sameQuestionLabel('notice period in days', 'notice period in months'), false);
+  assert.equal(S.durationUnit('Notice period (in days)'), 'days');
+  assert.equal(S.durationUnit('Notice period in weeks'), 'weeks');
+  assert.equal(S.durationUnit('Notice period'), '');
+  const memory = [{ id: 'm2', labelKey: 'notice period in days', label: 'Notice period (in days)', value: '45 days' }];
+  assert.equal(classify('Notice period (in days)', '', memory).kind, 'memory');
+  assert.notEqual(classify('Notice period (in months)', '', memory).kind, 'memory');
+});

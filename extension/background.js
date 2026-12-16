@@ -13,6 +13,7 @@ importScripts(
   'lib/jaflog.js',
   'lib/image.js',
   'lib/devreload.js',
+  'lib/selfupdate.js',
   'lib/models.js',
   'lib/jobboards.js',
   'lib/matching.js',
