@@ -593,6 +593,19 @@ test('rendersNothing: a control that draws nothing is not a field', () => {
   assert.equal(D.rendersNothing(mk(box, null)), false, 'a drawn input is real');
 });
 
+test('getCheckboxOptionText reads the <p> beside an empty-label checkbox (2026 LinkedIn)', () => {
+  const p = { textContent: 'Agricultural, Food and Forestry', querySelector: () => null };
+  const parent = { nextElementSibling: p, parentElement: null };
+  const box = {
+    closest: () => null,
+    getAttribute: () => null,
+    value: 'on',
+    nextElementSibling: { textContent: '', querySelector: () => null },
+    parentElement: parent,
+  };
+  assert.equal(D.getCheckboxOptionText(box), 'Agricultural, Food and Forestry');
+});
+
 /* Auto-fill typed "No" into LinkedIn's "How many years…" text boxes, and a
  * typing slip left "Np". A number question only takes a number. */
 test('a number question only takes a number', () => {

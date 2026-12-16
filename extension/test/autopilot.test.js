@@ -228,6 +228,20 @@ test('a control already clicked in this run is not offered again', () => {
   assert.equal(A._internal.isUsableControl(el, 'next'), false);
 });
 
+test('the same reused Next button is usable again after the step content changes', () => {
+  /* LinkedIn 2026 Easy Apply keeps ONE Next button across steps (label stays
+   * "Next", only the dialog content changes). It must be clickable on step 2,
+   * and still refused if the step did not move. */
+  const A = loadAutopilot();
+  globalThis.document.body = { innerText: 'Apply — 1/6 pages Contact info' };
+  const el = fakeEl({ text: 'Next' });
+  assert.equal(A._internal.isUsableControl(el, 'next'), true);
+  A._internal.clickElement(el);
+  assert.equal(A._internal.isUsableControl(el, 'next'), false, 'same step → refused');
+  globalThis.document.body.innerText = 'Apply — 2/6 pages Resume';
+  assert.equal(A._internal.isUsableControl(el, 'next'), true, 'new step → usable again');
+});
+
 test('text matching needs a whole word, so "preview" is not "review"', () => {
   const A = loadAutopilot();
   assert.equal(A._internal.textMatchScore('next', 'next'), 3);

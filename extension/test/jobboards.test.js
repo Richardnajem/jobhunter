@@ -363,6 +363,60 @@ test('new-markup cards: title, company and location are read from the card text'
   assert.equal(second.applied, true, 'the "Applied" state line is read');
 });
 
+test('2026 LinkedIn card markup: id in componentkey, no /jobs/view/ link', () => {
+  /* Measured live on linkedin.com/jobs/search-results: role=button card, job id
+   * only in componentkey, selected card prefixed "Selected, ". */
+  const make = (id, lines) => {
+    const card = {
+      tagName: 'DIV',
+      innerText: lines.join('\n'),
+      textContent: lines.join(' '),
+      getAttribute: (k) => (k === 'componentkey' ? `job-card-component-ref-${id}` : null),
+      querySelector: () => null,
+      closest: () => null,
+    };
+    return card;
+  };
+  const cards = [
+    make('4503070093', [
+      'Selected, Senior Lead- Business Support',
+      'Senior Lead- Business Support',
+      'Al Wathba Insurance',
+      'Abu Dhabi Emirate, United Arab Emirates (On-site)',
+      '1 school alumni works here',
+      'Posted 17 minutes ago',
+      'Be an early applicant',
+      'Easy Apply',
+    ]),
+    make('4503070094', [
+      'Operations Manager',
+      'WorldFish',
+      'Al Ain (On-site)',
+      'Posted 58 minutes ago',
+      'Easy Apply',
+    ]),
+  ];
+  const doc = {
+    body: { scrollHeight: 2000 },
+    querySelectorAll: (sel) => (sel === 'div[role="button"][componentkey^="job-card-component-ref-"]' ? cards : []),
+    querySelector: () => null,
+  };
+  const jobs = JB.jobsFromSearchDocument(doc, 'https://www.linkedin.com/jobs/search-results/?currentJobId=4503070093&keywords=operations%20manager');
+  assert.equal(jobs.length, 2, 'both cards read without any link or data-job-id');
+  const [first, second] = jobs;
+  assert.equal(first.jobId, '4503070093');
+  assert.equal(first.title, 'Senior Lead- Business Support');
+  assert.equal(first.company, 'Al Wathba Insurance');
+  assert.equal(first.location, 'Abu Dhabi Emirate, United Arab Emirates (On-site)');
+  assert.equal(first.url, 'https://www.linkedin.com/jobs/view/4503070093/');
+  assert.equal(first.easyApply, true);
+  assert.equal(first.applied, false);
+  assert.equal(second.title, 'Operations Manager');
+  assert.equal(second.company, 'WorldFish');
+  assert.equal(second.url, 'https://www.linkedin.com/jobs/view/4503070094/');
+  assert.equal(second.easyApply, true);
+});
+
 test('fully unknown markup still yields postings from the /jobs/view/ links', () => {
   const doc = {
     body: { scrollHeight: 900 },

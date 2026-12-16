@@ -60,16 +60,34 @@
   const NEVER_CONTROL_RE = /^(?:back|previous|cancel|close|dismiss|discard|skip|not now|maybe later|save|saved|save job|unsave|unsaved|follow|unfollow|following|share|report|message|block|not interested|show more|see more|show less|load more|see all|more|next page|previous page|page \d+|pagination|apply filters|clear|clear all|reset|undo|upload|remove|delete|edit|preview|download|print|copy link|sign in|log in|join now|learn more|skip to content|sort|sort by|sorted by|date posted|most recent|most relevant|all filters|show filters|hide filters|filter results|reset filters|clear filters|experience level|job type|on site|remote|hybrid|full time|part time|salary)\b/i;
 
   /*
-   * Controls already clicked in this run → the label they had at that moment.
+   * Controls already clicked in this run → the label and page signature they
+   * had at that moment.
    *
    * LinkedIn's Easy Apply footer is ONE button whose label changes from "Next"
-   * to "Review" to "Submit application", so "never click the same element
-   * twice" cannot be the rule. The rule is: never click the same element twice
-   * with the same label. A control that is still sitting there, unchanged after
-   * it was clicked, is not a step forward — clicking it again is a double action
-   * (or a double submit), and neighbours in that state are page furniture.
+   * to "Review" to "Submit application" — and on the 2026 modal the label stays
+   * "Next" on every step while the page content changes. So "never click the
+   * same element twice" cannot be the rule; neither can "same label" alone. The
+   * rule is: never click the same element twice with the same label AND the
+   * same page content. A control still sitting there unchanged after it was
+   * clicked is not a step forward — clicking it again is a double action (or a
+   * double submit). Once the step content changes, the same button is allowed
+   * again (measured live on LinkedIn: Next is reused for pages 1→2→3).
    */
   let clickedLabels = new WeakMap();
+
+  /* A short fingerprint of what the user can see right now (the open dialog,
+   * else the page body). Used to tell "the step changed" from "nothing
+   * happened" after a click. */
+  function scopeSignature() {
+    try {
+      const scope = activeScope();
+      const root = scope && scope.length ? scope[0] : (document.body || document.documentElement);
+      const raw = root ? (root.innerText != null ? root.innerText : root.textContent) : '';
+      return String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    } catch (_) {
+      return '';
+    }
+  }
 
   const DEFAULT_AP = {
     enabled: false,
@@ -259,8 +277,10 @@
       if (el.getAttribute && String(el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return false;
     } catch (_) {}
     const text = controlLabelFor(el);
-    /* Same element, same label as when we clicked it → already done. */
-    if (clickedLabels.has(el) && clickedLabels.get(el) === text) return false;
+    /* Same element, same label, same page content as when we clicked it →
+     * already done. A changed step (new dialog text) makes it usable again. */
+    const was = clickedLabels.get(el);
+    if (was && was.text === text && was.sig === scopeSignature()) return false;
     if (text && NEVER_CONTROL_RE.test(text)) return false;
     if (role === 'next' && /\bnext\s+page\b|\bprevious\s+page\b|\bpage\s+\d+\b/i.test(text)) return false;
     if (insidePageChrome(el)) return false;
@@ -597,7 +617,7 @@
    */
   function clickElement(el) {
     if (!el) return false;
-    try { clickedLabels.set(el, controlLabelFor(el)); } catch (_) {}
+    try { clickedLabels.set(el, { text: controlLabelFor(el), sig: scopeSignature() }); } catch (_) {}
     /* One realistic click path for every control: pointer over → move → press →
      * release → click, on a random point inside the button (detector.humanClick).
      * A bare .click() skips the pointer events that React/Angular submit buttons

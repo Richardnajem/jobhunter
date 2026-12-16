@@ -892,6 +892,13 @@
         const t = stripControlText(heading);
         if (t && t.length > 2 && t.length < 200) return t;
       }
+      /* 2026 LinkedIn: the question is a <p> just BEFORE the <fieldset>, not a
+       * <legend> inside it (measured live: "Current Sector Experience*"). */
+      const prev = container.previousElementSibling;
+      if (prev) {
+        const t = stripControlText(prev);
+        if (t && t.length > 2 && t.length < 200) return t;
+      }
       return '';
     };
 
@@ -948,6 +955,16 @@
     let t = wrap ? stripControlText(wrap) : '';
     if (!t && box.value && box.value !== 'on') t = String(box.value);
     if (!t && box.getAttribute('aria-label')) t = box.getAttribute('aria-label');
+    /* 2026 LinkedIn: empty <label for> and the option text in a <p> beside the
+     * control (same pattern radioOptionText already reads). */
+    if (!t) {
+      let node = box;
+      for (let i = 0; i < 4 && node; i++, node = node.parentElement) {
+        const sib = node.nextElementSibling;
+        const st = sib ? stripControlText(sib) : '';
+        if (st && st.length <= 200) { t = st; break; }
+      }
+    }
     return (t || '').trim();
   }
 
@@ -976,6 +993,7 @@
 
   function collectCheckboxGroups(doc, ctx) {
     const groups = new Map();
+    const scopeKeys = new Map();
     const form = formScope(doc);
     const scopes = form ? [form, ...collectRoots(form)] : [doc, ...collectRoots(doc)];
     for (let s = 0; s < scopes.length; s++) {
@@ -989,8 +1007,23 @@
         // consent heuristic would otherwise treat "I'm not a robot" as
         // an agreement to tick.
         if (isCaptchaCheckbox(cb)) continue;
-        const name = cb.name || cb.id;
-        const key = s + '::' + (name || '@@container:' + (cb.closest('fieldset, form, .form-group, [role="group"]') ? Array.prototype.indexOf.call(scopes[s].querySelectorAll('input[type="checkbox"]'), cb) : 'idx' + groups.size));
+        const name = cb.name || '';
+        let key;
+        if (name) {
+          key = s + '::name:' + name;
+        } else {
+          /* No shared name: a fieldset/group container is the question, so its
+           * boxes are one group. 2026 LinkedIn gives each option its own id
+           * ("_r_6a_", "_r_6c_"…) and no name — keying by id split one "select
+           * all that apply" question into 15 single-checkbox rows. */
+          const scope = cb.closest && cb.closest('fieldset, [role="group"], [role="radiogroup"], .form-group, [data-qa*="question"], [data-testid*="question"]');
+          if (scope) {
+            if (!scopeKeys.has(scope)) scopeKeys.set(scope, 'scope' + scopeKeys.size);
+            key = s + '::' + scopeKeys.get(scope);
+          } else {
+            key = s + '::id:' + (cb.id || 'idx' + groups.size);
+          }
+        }
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(cb);
       }
@@ -1054,6 +1087,7 @@
 
     const picks = [];
     for (const b of group.boxes) {
+      if (!b || !b.el) continue;
       const bt = S.normalizeText(b.text || '');
       const bv = S.normalizeText(b.el.value || '');
       const hit = wanted.some((w) => (bt && (bt === w || bt.includes(w) || w.includes(bt))) || (bv && bv === w));
@@ -2929,7 +2963,7 @@
     }
     // Checkbox groups: option text of each box (Yes/No singletons included).
     if (target.boxes && Array.isArray(target.boxes)) {
-      const opts = target.boxes.map((b) => (b.text || b.el.value || '')).filter(Boolean);
+      const opts = target.boxes.map((b) => (b && (b.text || (b.el && b.el.value) || '')) || '').filter(Boolean);
       if (opts.length) return opts;
       // Unlabeled single checkbox — its label is the question; the answer is
       // boolean, so present Yes/No to the AI.

@@ -741,18 +741,24 @@
   }
 
   /* Lines that are state, not content: badges, freshness, applicant counts. */
-  const CARD_BADGE_RE = /^(easy apply|applied|✓ applied|saved|viewed|be an early applicant|actively recruiting|no response insights.*|\d+\s+(applicant|hour|day|week|month)s?\s+ago|.*\bago\b|·|•)$/i;
+  const CARD_BADGE_RE = /^(easy apply|applied|✓ applied|saved|viewed|be an early applicant|actively recruiting|no response insights.*|\d+\s+(school )?alumni works? here|\d+\s+(applicant|hour|day|week|month)s?\s+ago|.*\bago\b|·|•)$/i;
   /* A location line usually carries a comma or a workplace type. */
   const CARD_LOCATION_RE = /(,\s*\S|\([^)]*\b(?:on-?site|hybrid|remote)\b[^)]*\)|\b(?:on-?site|hybrid|remote)\b)/i;
   /* "Applied" / "✓ Applied" as a whole line (LinkedIn's state chip). */
   const CARD_STATE_RE = /^\s*(?:✓\s*)?applied\b/i;
 
+  /* "Selected, <title>" is the screen-reader prefix on the active card. */
+  function stripSelected(line) {
+    return String(line || '').replace(/^\s*selected\s*,\s*/i, '').replace(/^\s*selected\s+(?=\S)/i, '');
+  }
+
   /* Drop badges and duplicates of the title from the card's lines. */
   function contentLines(node, title) {
     const wanted = String(title || '').toLowerCase().replace(/\s+/g, ' ').trim();
     return cardLines(node).filter((line) => {
-      if (CARD_BADGE_RE.test(line)) return false;
-      const low = line.toLowerCase().replace(/\s+/g, ' ').trim();
+      const clean = stripSelected(line);
+      if (!clean || CARD_BADGE_RE.test(clean)) return false;
+      const low = clean.toLowerCase().replace(/\s+/g, ' ').trim();
       return !wanted || low !== wanted;
     });
   }
@@ -762,6 +768,7 @@
   function cleanTitle(raw) {
     return String(raw || '')
       .replace(/^\s*(view|open)\s+(job|posting)\s*:?\s*/i, '')
+      .replace(/^\s*selected\s*,\s*/i, '')
       .replace(/\s*[·|]\s*(easy apply|be an early applicant).*$/i, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -803,6 +810,10 @@
     'div.job-card-container',
     'li.jobs-search-results__list-item',
     'li[data-occluder-wrapper]',
+    /* 2026 LinkedIn results list: the card is a role=button div and its job id
+     * lives only in componentkey="job-card-component-ref-<id>" (no /jobs/view/
+     * link, no data-job-id). Measured live on linkedin.com/jobs/search-results. */
+    'div[role="button"][componentkey^="job-card-component-ref-"]',
   ];
 
   function linkedInCards(doc) {
@@ -860,7 +871,11 @@
      * helpers recognise it, so a card that stores something else there cannot
      * poison dedupe. */
     const rawId = String((card.getAttribute && card.getAttribute('data-job-id')) || '');
-    const jobId = jobIdFromUrl(rawId) || rawId || jobIdFromUrl(href);
+    /* 2026 LinkedIn results list: id only in componentkey on the card div. */
+    const compKey = String((node && node.getAttribute && node.getAttribute('componentkey')) || '')
+      + ' ' + String((card && card.getAttribute && card.getAttribute('componentkey')) || '');
+    const compId = (compKey.match(/job-card-component-ref-(\d+)/) || [])[1] || '';
+    const jobId = jobIdFromUrl(rawId) || rawId || jobIdFromUrl(href) || compId;
     const text = nodeText(node);
 
     /*
