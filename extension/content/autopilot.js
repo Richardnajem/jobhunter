@@ -106,6 +106,20 @@
   let state = freshState();
   let cancelRequested = false;
 
+  /* Read the block list fresh: a site can be blocked while a run is going. */
+  async function isBlockedNow() {
+    const host = location.hostname || location.host || '';
+    if (!host) return false;
+    try {
+      const s = await St.getSettings();
+      return globalThis.jafBlockedHostMatch
+        ? globalThis.jafBlockedHostMatch(host, s.blockedSites)
+        : (s.blockedSites || []).some((b) => String(b).trim().toLowerCase() === host.toLowerCase());
+    } catch (_) {
+      return false;
+    }
+  }
+
   function freshState() {
     return {
       running: false,
@@ -1224,6 +1238,7 @@
 
     try {
       if (mode === 'fill-only') {
+        if (await isBlockedNow()) return refuse(`${host} is on the block list — nothing was filled`);
         state.phase = 'fill';
         await humanDelay(ap);
         await fillCurrentStep(ap);
@@ -1269,7 +1284,7 @@
     await sleep(400 + Math.random() * 600);
     const steps = Math.min(4, Math.max(2, Math.round(height / view) - 1));
     for (let i = 1; i <= steps; i++) {
-      if (cancelRequested) return;
+      if (cancelRequested || await isBlockedNow()) return;
       const top = Math.round((height - view) * (i / steps) * (0.6 + Math.random() * 0.4));
       try { window.scrollTo({ top, behavior: 'smooth' }); } catch (_) {}
       await sleep(700 + Math.random() * 1300);
@@ -1372,6 +1387,13 @@
       if (cancelRequested) {
         state.stopReason = 'stopped by user';
         pushStep('Stopped by user', 'skip');
+        return;
+      }
+      if (await isBlockedNow()) {
+        const msg = `${host} was added to the never-run list — run stopped`;
+        pushStep(msg, 'skip');
+        state.phase = 'done';
+        state.stopReason = msg;
         return;
       }
       state.phase = 'fill';

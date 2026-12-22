@@ -258,6 +258,14 @@
       '.b-dropdown',
       '.select__control',
       '[class*="css-"][class*="-control"]',
+      '.chosen-single',
+      '.chosen-choices',
+      '.vs__dropdown-toggle',
+      '.ng-select-container',
+      '.select2-selection',
+      '[class*="select-trigger" i]',
+      '[class*="dropdown-trigger" i]',
+      '[data-dropdown-toggle]',
       '[data-automation-id*="select"]',
       '[data-automation-id*="dropdown"]',
       '[data-automation-id*="combobox"]',
@@ -315,6 +323,16 @@
         } else {
           // Custom combobox/listbox element (div, button, span)
           if (el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled')) continue;
+          /* A cosmetic wrapper around a real <select> (Select2, Chosen,
+           * vue-select, ng-select) is one question, not two — the select
+           * itself is the row. */
+          if (el.querySelector && el.querySelector('select')) continue;
+          const holder = el.closest && el.closest('.chosen-container, .select2-container, .vs__dropdown-toggle, .ng-select');
+          if (holder) {
+            const native = holder.querySelector('select')
+              || (holder.parentElement && holder.parentElement.querySelector('select'));
+            if (native) continue;
+          }
         }
         seen.add(el);
         out.push(el);
@@ -1968,7 +1986,7 @@
     return el.getAttribute('role') === 'combobox' ||
       el.getAttribute('aria-haspopup') === 'listbox' ||
       el.getAttribute('aria-haspopup') === 'true' ||
-      /b-select|b-dropdown|select__control|select__input|select__value-container|css-.*-control|dropdown-toggle/i.test(cls) ||
+      /b-select|b-dropdown|select__control|select__input|select__value-container|css-.*-control|dropdown-toggle|chosen-single|chosen-choices|vs__dropdown|ng-select|select2-selection/i.test(cls) ||
       (el.tagName !== 'INPUT' && /select|combo|picker|dropdown/i.test(cls + ' ' + (el.id || ''))) ||
       (el.readOnly && el.tagName === 'INPUT' && /select|combo|picker|dropdown/i.test(cls + (el.id || '')));
   }
@@ -2058,6 +2076,11 @@
     '.b-dropdown__item',
     '.b-menu-item',
     '.ts-dropdown .option',
+    '.chosen-results li.active-result',
+    '.chosen-results li',
+    '.vs__dropdown-option',
+    '.ng-option',
+    '.select2-results__option',
     '[data-qa*="option"]',
     '[data-testid*="option"]',
     'div[data-radix-popper-content-wrapper] [role="option"]',
@@ -2097,6 +2120,11 @@
     '[class*="singleValue"]',
     '.ts-control .item',
     '.select2-selection__rendered',
+    '.chosen-single span',
+    '.chosen-choices .search-choice span',
+    '.vs__selected',
+    '.ng-value',
+    '[class*="multi-value"]',
   ];
 
   function cleanText(node) {
@@ -2354,9 +2382,9 @@
    * they already have — typing `2024-01-01` into a masked calendar is slower and
    * less reliable, not more human.
    */
-  const TYPE_MIN_MS = 45;
-  const TYPE_MAX_MS = 145;
-  const TYPE_BUDGET_MS = 30000;
+  const TYPE_MIN_MS = 2;
+  const TYPE_MAX_MS = 7;
+  const TYPE_BUDGET_MS = 2500;
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function isTypeable(el) {
@@ -2400,7 +2428,7 @@
     if (el.tagName === 'INPUT' && v.indexOf('\n') !== -1) return false;
 
     try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {}
-    await sleepMs(120 + Math.random() * 240);
+    await sleepMs(10 + Math.random() * 20);
     try { el.focus(); } catch (_) {}
     try {
       const r = el.getBoundingClientRect();
@@ -2439,7 +2467,7 @@
           setNativeValue(el, typedText);
           caretToEnd(el);
           try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: wrong })); } catch (_) {}
-          await sleepMs(110 + Math.random() * 180);
+          await sleepMs(5 + Math.random() * 10);
           typedText = typedText.slice(0, -1);
           setNativeValue(el, typedText);
           caretToEnd(el);
@@ -2454,10 +2482,10 @@
         /* Timing: a small pause between keys, a longer one at a word break or
          * the end of a sentence, and a thinking pause on a new line. */
         let wait = TYPE_MIN_MS + Math.random() * (TYPE_MAX_MS - TYPE_MIN_MS);
-        if (ch === ' ') wait += 20 + Math.random() * 90;
-        if (/[.,;:!?]/.test(ch)) wait += 90 + Math.random() * 260;
-        if (ch === '\n') wait += 200 + Math.random() * 400;
-        if (i > 0 && i % 28 === 0) wait += 120 + Math.random() * 320;
+        if (ch === ' ') wait += 1 + Math.random() * 4;
+        if (/[.,;:!?]/.test(ch)) wait += 5 + Math.random() * 12;
+        if (ch === '\n') wait += 10 + Math.random() * 20;
+        if (i > 0 && i % 28 === 0) wait += 5 + Math.random() * 12;
         if (Date.now() - started > TYPE_BUDGET_MS) {
           /*
            * A long answer (a pasted CV, a 3,000-word cover letter) would take
@@ -2789,6 +2817,31 @@
     }
 
     if (el.tagName === 'SELECT') {
+      /* A multi-select holds several answers ("Yes, No" or "Excel, Word").
+       * Tick every option that matches one of the comma-separated answers. */
+      if (el.multiple) {
+        const wants = String(v).split(/\s*[,;|]\s*/).map((s) => s.trim()).filter(Boolean);
+        const picks = [];
+        for (const w of wants.length ? wants : [v]) {
+          const o = Array.from(el.options).find(
+            (opt) => matchesOption(opt.textContent || opt.text || '', w) || matchesOption(opt.value, w)
+          );
+          if (o && !picks.includes(o)) picks.push(o);
+        }
+        if (!picks.length) {
+          Log.skip(dbg + ' SKIP: multi-select — no option matches "' + String(v).slice(0, 80) + '"');
+          return false;
+        }
+        setFilling(true);
+        try {
+          for (const o of el.options) o.selected = picks.includes(o);
+          dispatchEvents(el, picks[0].value);
+        } finally {
+          setFilling(false);
+        }
+        Log.ok(dbg + ' OK multi-select: ' + picks.map((o) => o.text).join(', '));
+        return true;
+      }
       let opt = Array.from(el.options).find((o) => matchesOption(o.textContent || o.text, v) || matchesOption(o.value, v));
       if (!opt) {
         const opts = Array.from(el.options).map((o) => (o.textContent || o.text || '').trim());

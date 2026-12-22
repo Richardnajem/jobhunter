@@ -302,10 +302,7 @@
   function runLocalAction(action, args) {
     switch (action) {
       case 'fill-all':
-        return reloadData().then(async () => {
-          scan();
-          return { filled: await fillLocal(true) };
-        });
+        return fillAll(true).then((filled) => ({ filled }));
       case 'fill-one': {
         const row = findRow(args && args.rowId);
         return Promise.resolve({ filled: row ? fillOne(row) : 0 });
@@ -595,6 +592,8 @@
    */
   let jobPageCache = { url: '', value: null };
   let userAskedHere = false;
+  /** Signature of the last scanned field set, so a new form step is noticed. */
+  let lastFieldSig = '';
 
   function jobPageHere() {
     const url = location.href;
@@ -700,8 +699,15 @@
       checkboxGroups = [];
     }
     bindChildren(); // pick up iframes that loaded after us
+    lastFieldSig = fieldSig();
     if (isTopFrame) renderMerged();
     else scheduleRowsUp();
+  }
+
+  /* Identity of the form currently on screen: labels + field names. */
+  function fieldSig() {
+    const part = (r) => `${r.label || r.labelKey || ''}#${(r.el && (r.el.name || r.el.id)) || ''}`;
+    return [...fields.map(part), ...radioGroups.map(part), ...checkboxGroups.map(part)].join('|');
   }
 
   function counts() {
@@ -1072,7 +1078,7 @@
    * feedback either way.
    */
   /* Fill only this frame's fields. Callers decide on toasting. */
-  async function fillLocal(silent) {
+  async function fillLocal(silent, onlyEmpty) {
     if (!isEnabled()) {
       console.warn('[JAF] fillLocal: SKIP — extension is disabled');
       return 0;
@@ -1081,17 +1087,23 @@
       jafLog('skip', 'fillLocal: SKIP — profile is null (CV not set up in Settings → My CV)');
       return 0;
     }
-    const overwrite = settings.autofill.overwrite;
+    /* Pass 2 only catches fields that were still rendering in pass 1. If it
+     * treated our own pass-1 fills as overwritable it cleared and re-typed
+     * every box (slow, and half-typed values were visible while it ran). */
+    const overwrite = onlyEmpty ? false : settings.autofill.overwrite;
     let filled = 0;
     const touched = [];
 
-    jafLog('info', `fillLocal — scanning ${fields.length} fields, ${radioGroups.length} radio groups, overwrite=${overwrite}`);
+    /* Snapshot the rows: a page that reveals fields mid-fill ("+ Add experience")
+     * triggers a rescan, and scan() replaces these arrays. Iterating the live
+     * array stopped the loop early and left the rest of the form empty. */
+    const fieldSnap = fields.slice();
+    const radioSnap = radioGroups.slice();
+    const checkboxSnap = checkboxGroups.slice();
+    jafLog('info', `fillLocal — scanning ${fieldSnap.length} fields, ${radioSnap.length} radio groups, overwrite=${overwrite}`);
 
-    /* Remember what the page already had *before* we add anything: a field with
-     * a value is never overwritten, so this is the only chance to learn it. */
-    try { await learnPrefilled(); } catch (_) {}
-
-    for (const f of fields) {
+    for (const f of fieldSnap) {
+      if (onlyEmpty && filledByUs.has(f.el)) continue; // already filled in pass 1 (a div combobox has no .value to test)
       const lbl = f.label || f.labelKey || '(no label)';
       /* The question text is not always in f.label (some widgets keep it in the
        * placeholder or in the aria-label), so test every place it could live
@@ -1189,7 +1201,9 @@
       } else {
         jafLog('error', `field "${lbl}" ERROR: fillElement returned false for value "${String(value).slice(0, 50)}"`);
       }
-    }    for (const g of radioGroups) {
+    }
+    for (const g of radioSnap) {
+      if (onlyEmpty && (g.radios || []).some((r) => r.el && filledByUs.has(r.el))) continue;
       if (g.sensitive) { jafLog('skip', `radio "${g.label}" SKIP: sensitive`); continue; }
       let value = g.value;
       if (!value && g.profileKey) {
@@ -1227,7 +1241,8 @@
         jafLog('error', `radio "${g.label}" ERROR: fillRadioGroup returned false for "${value}"`);
       }
     }
-    for (const g of checkboxGroups) {
+    for (const g of checkboxSnap) {
+      if (onlyEmpty && (g.boxes || []).some((b) => b.el && filledByUs.has(b.el))) continue;
       if (g.sensitive) { jafLog('skip', `checkbox "${g.label}" SKIP: sensitive`); continue; }
       if (g.kind === 'checkbox-consent') {
         /* Never auto-tick an agreement / consent / terms box. The user ticks it;
@@ -1266,6 +1281,11 @@
         jafLog('error', `checkbox "${g.label}" ERROR: fillCheckboxGroup returned false for "${value}"`);
       }
     }
+
+    /* Learn what the page already had (the prefilled fields we deliberately left
+     * alone). This runs after filling, so a value the site pre-filled in one box
+     * cannot change what we fill in another box on the same page. */
+    try { await learnPrefilled(); } catch (_) {}
 
     // Fallback: check if there is an unattached resume file input on the page (Greenhouse etc.)
     if (D.fillResumeUpload) {
@@ -1309,13 +1329,23 @@
     return null;
   }
 
-  async function fillAll(silent) {
+  /* One fill at a time: the auto-fill, a late-step rescan and a manual Fill
+   * click used to run three overlapping fills on the same boxes, which is how a
+   * field ended up half-typed ("richard" instead of the full email). */
+  let fillInFlight = null;
+  function fillAll(silent) {
     const blocked = blockedHere();
     if (blocked) {
       jafLog('skip', `fillAll: SKIP — ${blocked.reason}`);
       if (!silent) W.toast(blocked.reason);
-      return 0;
+      return Promise.resolve(0);
     }
+    if (fillInFlight) return fillInFlight;
+    fillInFlight = fillAllNow(silent).finally(() => { fillInFlight = null; });
+    return fillInFlight;
+  }
+
+  async function fillAllNow(silent) {
     jafLog('info', `fillAll: START on ${location.hostname}${location.pathname}`);
     // Always reload profile/settings before filling so the popup fill button
     // works even when the content script loaded before the user saved their CV,
@@ -1335,7 +1365,7 @@
     // skipped on pass 1. We skip the toast here; the final total is toasted.
     await new Promise((resolve) => setTimeout(resolve, 400));
     scan(); // re-classify so any newly revealed fields are included
-    const n2 = await fillLocal(true /* silent */);
+    const n2 = await fillLocal(true /* silent */, true /* empty boxes only */);
     n += n2;
     jafLog(n2 > 0 ? 'ok' : 'skip', `fillAll: pass-2 filled ${n2} more fields`);
 
@@ -1460,7 +1490,9 @@
     const editable = el.isContentEditable === true || el.getAttribute('contenteditable') != null;
     const role = String(el.getAttribute('role') || '').toLowerCase();
     const widget = role === 'combobox' || role === 'textbox';
-    if (!editable && !widget && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+    const picker = D.isPicker && D.isPicker(el);
+    if (!editable && !widget && !picker && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+    if (isBlockedSite()) return;
     const type = String(el.type || '').toLowerCase();
     if (type === 'password' || type === 'checkbox' || type === 'radio') return;
     /* A file input's `change` fires the moment the resume is attached, and its
@@ -1474,7 +1506,7 @@
     if (prev) clearTimeout(prev);
     pendingCaptures.set(el, setTimeout(() => {
       pendingCaptures.delete(el);
-      capture(el);
+      capture(el).catch(() => {});
     }, 1000));
   }
 
@@ -1483,17 +1515,100 @@
     const els = Array.from(pendingCaptures.keys());
     for (const [el, timer] of pendingCaptures) clearTimeout(timer);
     pendingCaptures.clear();
-    for (const el of els) capture(el);
+    for (const el of els) capture(el, true).catch(() => {});
     return els.length;
   }
 
+  /* Find the detected row that owns this element (for the exact question text). */
+  function findRowForElement(el) {
+    if (!el) return null;
+    for (const f of fields) if (f.el === el || (f.el && f.el.contains && f.el.contains(el))) return f;
+    for (const g of radioGroups) if ((g.radios || []).some((r) => r === el || (r.contains && r.contains(el)))) return g;
+    for (const g of checkboxGroups) if ((g.boxes || []).some((b) => b.el === el || (b.el && b.el.contains && b.el.contains(el)))) return g;
+    return null;
+  }
+
+  /* What a custom dropdown currently SHOWS as its chosen answer. */
+  function pickerShownText(el) {
+    try {
+      const chosen = D.pickerChosenText ? D.pickerChosenText(el) : (D.comboboxText ? D.comboboxText(el) : '');
+      return String(chosen || '').replace(/\s+/g, ' ').trim();
+    } catch (_) { return ''; }
+  }
+  function isPickerPlaceholder(text) {
+    return !text || /^(select|choose|please select|select an option|choose an option|pick|none|--|[\u2013\u2014-])/i.test(text);
+  }
+  function pickerTriggerIn(path) {
+    for (const node of (path && path.length ? path : [])) {
+      if (!node || node.nodeType !== 1) continue;
+      if (node.tagName === 'SELECT') return null; // native select uses focusout/change
+      if (D.isPicker && D.isPicker(node)) return node;
+    }
+    return null;
+  }
+  let activePicker = null;
+  function notePickerOpen(el) {
+    if (!el || el.tagName === 'SELECT') return;
+    activePicker = { el, before: pickerShownText(el) };
+  }
+  function savePickerChoice(el, value) {
+    const row = findRowForElement(el);
+    const label = (row && (row.label || row.labelKey)) || D.getLabelFor(el) || '';
+    const text = String(value || '').replace(/\s+/g, ' ').trim();
+    if (!label || !text || text.length > 300) return;
+    if (S.isSensitiveLabel(label) || S.isSensitiveLabel(text)) return;
+    if (D.isPlaceholderSelect && el.tagName === 'SELECT' && D.isPlaceholderSelect(el)) return;
+    if (D.isLocaleSelector && D.isLocaleSelector(el, label)) return;
+    if (D.isHoneypot && D.isHoneypot(el)) return;
+    const badQuestion = junkLabel(label);
+    if (badQuestion) return;
+    const junk = junkAnswer(text);
+    if (junk) return;
+    const key = `${S.normalizeText(label)}|${text.toLowerCase()}`;
+    const now = Date.now();
+    if (now - (recentSaves.get(key) || 0) < RECENT_SAVE_MS) return;
+    recentSaves.set(key, now);
+    if (recentSaves.size > 200) {
+      const oldest = Array.from(recentSaves.keys()).slice(0, 100);
+      for (const k of oldest) recentSaves.delete(k);
+    }
+    St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value: text, source: 'captured' })
+      .then(() => St.getMemory())
+      .then((list) => {
+        memory = list;
+        jafLog('ok', `learned dropdown "${String(label).slice(0, 60)}" = "${text}"`);
+      })
+      .catch(() => {});
+  }
+  function checkPickerChoice() {
+    if (!activePicker) return;
+    const { el, before } = activePicker;
+    if (!el || !el.isConnected) { activePicker = null; return; }
+    if (isBlockedSite() || !settings || !settings.autofill || settings.autofill.learn === false) return;
+    const after = pickerShownText(el);
+    if (isPickerPlaceholder(after) || after === before) return;
+    savePickerChoice(el, after);
+    activePicker = { el, before: after };
+  }
+  function canLearn() {
+    return !!(settings && settings.autofill && settings.autofill.learn !== false
+      && !isBlockedSite() && !window.__jafFilling);
+  }
+
+  let learningAttached = false;
   function attachLearning() {
+    if (learningAttached) return;
+    learningAttached = true;
     document.addEventListener(
       'focusin',
       (e) => {
+        if (isBlockedSite()) return;
         const path = e.composedPath ? e.composedPath() : null;
         const el = path && path.length ? path[0] : e.target;
-        if (el && el.nodeType === 1) valueAtFocus.set(el, capturedValue(el));
+        if (el && el.nodeType === 1) {
+          valueAtFocus.set(el, capturedValue(el));
+          if (D.isPicker && D.isPicker(el)) notePickerOpen(el);
+        }
       },
       true
     );
@@ -1503,7 +1618,7 @@
     document.addEventListener(
       'focusout',
       (e) => {
-        if (!settings || !settings.autofill.learn) return;
+        if (!canLearn()) return;
         const path = e.composedPath ? e.composedPath() : null;
         scheduleCapture(path && path.length ? path[0] : e.target);
       },
@@ -1512,7 +1627,7 @@
     document.addEventListener(
       'change',
       (e) => {
-        if (!settings || !settings.autofill.learn) return;
+        if (!canLearn()) return;
         const path = e.composedPath ? e.composedPath() : null;
         const target = path && path.length ? path[0] : e.target;
         if (target && String(target.type || '').toLowerCase() === 'radio') {
@@ -1523,14 +1638,56 @@
       },
       true
     );
+    /*
+     * Custom dropdowns (react-select, Radix, MUI, ARIA listbox) do NOT fire
+     * change on the trigger: the user clicks an option in a menu that lives in
+     * a portal. Record the trigger when it opens, then read the chosen text
+     * shortly after any click; save it when it changed. This is how chosen
+     * answers in modern dropdowns reach the memory for the next form.
+     */
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!canLearn()) return;
+        const path = e.composedPath ? e.composedPath() : null;
+        const trigger = pickerTriggerIn(path);
+        if (trigger) notePickerOpen(trigger);
+      },
+      true
+    );
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (!canLearn()) return;
+        if (!['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+        const path = e.composedPath ? e.composedPath() : null;
+        const trigger = pickerTriggerIn(path);
+        if (!trigger) return;
+        notePickerOpen(trigger);
+        for (const delay of [150, 450]) setTimeout(checkPickerChoice, delay);
+      },
+      true
+    );
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (!canLearn()) return;
+        const path = e.composedPath ? e.composedPath() : null;
+        const trigger = pickerTriggerIn(path);
+        if (trigger) notePickerOpen(trigger);
+        if (!activePicker) return;
+        for (const delay of [120, 350, 700]) setTimeout(checkPickerChoice, delay);
+      },
+      true
+    );
     window.addEventListener('pagehide', () => {
       /* fire immediately — timers will not run during unload */
-      flushPendingCaptures();
+      if (!isBlockedSite()) flushPendingCaptures();
     });
   }
 
-  function capture(el) {
-    return doCapture(el);
+  function capture(el, force) {
+    return doCapture(el, force);
   }
 
   /* What an element actually holds, for the types that have no `.value`. */
@@ -1595,10 +1752,25 @@
      * so learning saved that id as the remembered answer. The visible option
      * text is the answer.
      */
+    if (el.tagName === 'SELECT' && el.multiple) {
+      /* A multi-select holds every chosen option; save all of them, not one. */
+      const picked = Array.from(el.selectedOptions || [])
+        .map((opt) => String((opt && (opt.textContent || opt.text)) || '').replace(/\s+/g, ' ').trim())
+        .filter((txt) => txt && !/^(please select|select|choose|none)$/i.test(txt));
+      if (picked.length) return picked.join(', ');
+    }
     if (el.tagName === 'SELECT' && el.options && el.selectedIndex >= 0) {
       const opt = el.options[el.selectedIndex];
       const txt = String((opt && (opt.textContent || opt.text)) || '').replace(/\s+/g, ' ').trim();
-      if (txt) return txt;
+      if (txt && !/^(select|choose|pick|please select|select an option|choose an option|none|--+|[\u2013\u2014-])/i.test(txt)) return txt;
+    }
+    /* A custom dropdown trigger (button/div/input combobox) holds the chosen
+     * option as visible text, not as .value. */
+    if (el.tagName !== 'SELECT' && D.isPicker && D.isPicker(el)) {
+      const chosen = D.pickerChosenText ? D.pickerChosenText(el) : (D.comboboxText ? D.comboboxText(el) : '');
+      const txt = String(chosen || '').replace(/\s+/g, ' ').trim();
+      if (txt && !/^(select|choose|pick|please select|select an option|choose an option|none|--+|[\u2013\u2014-])/i.test(txt)) return txt;
+      if (el.tagName === 'INPUT') return String(el.value || '').trim();
     }
     /*
      * A radio or checkbox stores "on", not the answer: LinkedIn's resume list
@@ -1654,12 +1826,27 @@
     } catch (_) {}
   }
 
-  async function doCapture(el) {
-    const label = D.getLabelFor(el);
+  async function doCapture(el, force) {
+    if (isBlockedSite()) return;
+    const row = findRowForElement(el);
+    const label = (row && (row.label || row.labelKey)) || D.getLabelFor(el);
     const value = capturedValue(el);
     if (!label || !value) return;
     if (S.isSensitiveLabel(label)) return;
     if (S.isSensitiveLabel(value)) return;
+    /*
+     * A field the user is still typing in is not answered yet. Some sites fire
+     * `change` on every keystroke (or as an autocomplete updates the box), and
+     * the 1 s timer then saved a half-typed value ("R", "Ric") over a complete
+     * saved answer ("Richard Najem"). The field's own focusout schedules the
+     * capture again once the user leaves it; a page unload flushes with force.
+     */
+    const type = String(el.type || '').toLowerCase();
+    const typing = el.isContentEditable === true
+      || (el.tagName === 'TEXTAREA')
+      || (el.tagName === 'SELECT')
+      || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'range', 'color', 'hidden'].includes(type));
+    if (!force && typing && (el.ownerDocument || document).activeElement === el) return;
     /*
      * Things that are not answers, and were being remembered as if they were:
      *
@@ -1719,74 +1906,87 @@
 
   /* ------------------------------ manual learning ------------------------------ */
 
-  /* Save the current value of one detected field into the answer memory. */
-  async function learnField(row) {
+  /* Build the memory row for one detected field, or null when it must not be learned. */
+  function learnEntryFor(row) {
     const label = row.label || row.labelKey || '';
-    if (!label) return 0;
-    if (S.isSensitiveLabel(label)) return 0;
+    if (!label) return null;
+    if (S.isSensitiveLabel(label)) return null;
     let value = '';
     if (row.radios) {
       const checked = row.radios.find((r) => r.checked);
       if (checked) {
         value = optionTextFor(checked);
         /* Never learn "on": an input's default value is not an answer. */
-        if (!value) return 0;
+        if (!value) return null;
       }
     } else if (row.boxes) {
       const picked = (row.boxes || []).filter((b) => b.el.checked).map((b) => b.text || b.el.value || 'Yes');
       value = picked.join(', ');
-      if (!picked.length) return 0;
+      if (!picked.length) return null;
     } else if (row.el) {
       value = capturedValue(row.el);
     }
     value = String(value || '').trim();
-    if (!value || S.isSensitiveLabel(value)) return 0;
+    if (!value || S.isSensitiveLabel(value)) return null;
     /* A checkbox/radio input's default value is not an answer. */
-    if (/^(on|off)$/i.test(value)) return 0;
+    if (/^(on|off)$/i.test(value)) return null;
     /* A number question remembers a number, not "No" (and learns "6 years" as "6"). */
     if (D.isNumberQuestion && D.isNumberQuestion(label)) {
       const num = D.numericAnswer ? D.numericAnswer(value) : '';
       if (!num) {
         jafLog('skip', `not learned: "${value.slice(0, 40)}" is not a number for a number question`);
-        return 0;
+        return null;
       }
       value = num;
     }
     const junk = junkAnswer(value);
     if (junk) {
       jafLog('skip', `not learned: "${value.slice(0, 40)}" is ${junk}`);
-      return 0;
+      return null;
     }
     const badQuestion = junkLabel(label);
     if (badQuestion) {
       jafLog('skip', `not learned: the question "${label.slice(0, 40)}" is ${badQuestion}`);
-      return 0;
+      return null;
     }
-    await St.saveMemoryEntry({ labelKey: S.normalizeText(label), label, value, source: 'learned' });
+    return { labelKey: S.normalizeText(label), label, value, source: 'learned' };
+  }
+
+  /* Save the current value of one detected field into the answer memory. */
+  async function learnField(row) {
+    const entry = learnEntryFor(row);
+    if (!entry) return 0;
+    await St.saveMemoryEntry(entry);
     memory = await St.getMemory();
     return 1;
   }
 
-  /* Learn every answer typed into THIS frame's fields. */
+  /* Learn every answer typed into THIS frame's fields, in one storage write. */
   async function learnLocalAll() {
     /* Read the page again first: a form opened a moment ago (a modal, a next
      * step) is not in the list yet, and learning from a stale list is how
      * "Learn my answers" said "Nothing to learn" over a filled form. */
     scan();
-    let n = 0;
+    const entries = [];
     for (const f of fields) {
       if (f.sensitive) continue;
-      n += await learnField(f);
+      const entry = learnEntryFor(f);
+      if (entry) entries.push(entry);
     }
     for (const g of radioGroups) {
       if (g.sensitive) continue;
-      n += await learnField(g);
+      const entry = learnEntryFor(g);
+      if (entry) entries.push(entry);
     }
     for (const g of checkboxGroups) {
       if (g.sensitive) continue;
-      n += await learnField(g);
+      const entry = learnEntryFor(g);
+      if (entry) entries.push(entry);
     }
-    return n;
+    if (!entries.length) return 0;
+    await St.saveMemoryEntries(entries);
+    memory = await St.getMemory();
+    return entries.length;
   }
 
   /* Learn everything, including answers typed inside iframes. */
@@ -1857,12 +2057,9 @@
       remember(g.label, picked.join(', '));
     }
 
-    let n = 0;
-    for (const entry of fresh) {
-      await St.saveMemoryEntry(entry);
-      n++;
-    }
+    const n = fresh.length;
     if (n) {
+      await St.saveMemoryEntries(fresh);
       memory = await St.getMemory();
       jafLog('ok', `Learned ${n} answer(s) the page already had: ` +
         fresh.slice(0, 4).map((e) => e.label).join(' | '));
@@ -1876,7 +2073,7 @@
     if (blocked) { jafLog('skip', `learnAll: SKIP — ${blocked.reason}`); W.toast(blocked.reason); return 0; }
     const n = await learnLocalAll();
     if (!isTopFrame) return n;
-    const childRes = await broadcastAction('learn-all', {}, 8000);
+    const childRes = await broadcastAction('learn-all', {}, 3000);
     const total = n + (childRes.learned || 0);
     if (total) {
       W.toast(`Learned ${total} answer${total > 1 ? 's' : ''} — will auto-fill next time`);
@@ -2690,10 +2887,14 @@
     settings.blockedSites = settings.blockedSites || [];
     if (!settings.blockedSites.includes(host)) settings.blockedSites.push(host);
     St.setSettings(settings);
+    /* A block must stop everything now: observers, pending captures, auto-fill,
+     * widget and any explicit opt-in from earlier on this page. */
+    userAskedHere = false;
+    activePicker = null;
+    pendingCaptures.forEach((timer) => clearTimeout(timer));
+    pendingCaptures.clear();
+    stopWatching();
     W.toast(`JobHunter disabled on ${host}`);
-    if (widget && widget.root) widget.root.remove();
-    widget = null;
-    lastRenderSig = '';
   }
 
   function toggleEnabled() {
@@ -2710,9 +2911,14 @@
     } else {
       W.toast('JobHunter turned on');
       reloadData().then(() => {
-        if (hasCandidates()) {
+        if (isBlockedSite()) {
+          stopWatching();
+          return;
+        }
+        if (activeHere() && hasCandidates()) {
           widget = createWidget();
         }
+        if (activeHere()) startWatching({ autoFill: false });
         attachLearning();
         scan();
       });
@@ -2798,28 +3004,29 @@
   function rescan(mutations) {
     if (mutations && mutations.length && mutations.every(isOwnMutation)) return;
     if (!hasCandidates()) return;
-    const prevCount = lastFieldCount;
+    const prevSig = lastFieldSig;
     scan();
     lastFieldCount = fields.length + radioGroups.length;
-    // Only auto-fill if new fields appeared (SPA navigated to a new step).
-    // Filling on every scan causes an infinite loop: fill → DOM change → scan → fill…
-    if (settings && settings.autofill && settings.autofill.onLoad && lastFieldCount > prevCount) {
-      // Cooldown: busy SPA pages mutate constantly, and each new step
-      // re-triggering a full fill+AI pass wastes work and keeps toasting.
+    // Auto-fill when a NEW form appears (a wizard step), even if it has the
+    // same number of fields as the old step. The signature only changes when
+    // the questions or field names do, so filling cannot loop on our own DOM
+    // change. A short cooldown still protects busy SPA pages.
+    if (settings && settings.autofill && settings.autofill.onLoad && lastFieldSig && lastFieldSig !== prevSig) {
       const now = Date.now();
-      if (now - lastAutoFillAt < 8000) return;
+      if (now - lastAutoFillAt < 1200) return;
       lastAutoFillAt = now;
       fillAll(true).then((n) => {
         if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
-      });
+      }).catch(() => {});
     }
   }
 
   const debouncedRescan = debounce(rescan, 900);
 
   /* Attach the observer, learn from the page and scan. Safe to call twice. */
-  function startWatching() {
-    if (watching) return;
+  function startWatching(opts) {
+    if (watching || isBlockedSite()) return;
+    const autoFill = !opts || opts.autoFill !== false;
     watching = true;
     attachLearning();
     const observeRoot = (root) => {
@@ -2836,18 +3043,30 @@
 
     if (hasCandidates() || !isTopFrame) {
       scan();
-      if (isTopFrame && settings.autofill.onLoad) {
+      if (isTopFrame && autoFill && settings.autofill.onLoad) {
         lastAutoFillAt = Date.now();
         setTimeout(() => {
           fillAll(true).then((n) => {
             if (n) W.toast(`JobHunter filled ${n} field${n > 1 ? 's' : ''} — review before submitting`);
-          });
+          }).catch(() => {});
         }, 700);
         if (settings.autofill.autoAnswerAI && settings.llm.enabled && settings.llm.model) {
           setTimeout(() => answerQuestions(), 1800);
         }
       }
     }
+  }
+
+  /*
+   * An explicit press (popup Fill / Learn / AI) opts this page in on ANY page
+   * that is not blocked. It must also start the learning hooks: on a page the
+   * job-page gate does not recognise, init() left them off, so answers typed
+   * after a Fill were never remembered and the next form came up blank.
+   */
+  function ensureUserWatching() {
+    if (!isEnabled() || blockedHere()) return;
+    if (!watching) startWatching({ autoFill: false });
+    else attachLearning();
   }
 
   /* The tab left the job page (or got blocked): stop looking and clear the stale
@@ -3035,13 +3254,25 @@
       }
       case 'settings-updated': {
         reloadData().then(() => {
-          // Site may have just been blocked (e.g. via the popup) — drop the
-          // widget immediately instead of leaving it on screen.
-          if (isTopFrame && widget && isBlockedSite()) {
-            if (widget.root) widget.root.remove();
-            widget = null;
-            lastRenderSig = '';
+          // A newly blocked site stops at once: observers, captures, auto-fill
+          // and the widget all go, so nothing keeps running on it.
+          if (isBlockedSite()) {
+            userAskedHere = false;
+            activePicker = null;
+            pendingCaptures.forEach((timer) => clearTimeout(timer));
+            pendingCaptures.clear();
+            stopWatching();
+            if (isTopFrame) sendResponse({ ok: true, blocked: true });
+            return;
           }
+          if (!isEnabled()) {
+            stopWatching();
+            if (isTopFrame) sendResponse({ ok: true });
+            return;
+          }
+          // Unblocked again (or other settings changed): start watching when
+          // this page may run, and refresh a running watcher's hooks.
+          if (!watching && activeHere()) startWatching({ autoFill: false });
           scan();
           if (isTopFrame) sendResponse({ ok: true });
         });
@@ -3070,44 +3301,59 @@
         (initReady || Promise.resolve()).then(() => {
           scan();
           sendResponse(counts());
-        });
+        }).catch((e) => sendResponse({ error: (e && e.message) || String(e) }));
         return true;
       case 'fill': {
         /* An explicit press is the user's opt-in on this page. */
         userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
-          fillAll().then((n) => sendResponse({ filled: n, profileCount: profileValues().length }));
-        });
+          ensureUserWatching();
+          return fillAll();
+        }).then((n) => sendResponse({ filled: n, profileCount: profileValues().length }))
+          .catch((e) => {
+            jafLog('error', `fill message failed: ${(e && e.message) || e}`);
+            sendResponse({ filled: 0, profileCount: profileValues().length, error: (e && e.message) || String(e) });
+          });
         return true; // async
       }
       case 'ai-answer': {
         userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
-          answerQuestions().then((r) => sendResponse(r || {}));
-        });
+          ensureUserWatching();
+          return answerQuestions();
+        }).then((r) => sendResponse(r || {}))
+          .catch((e) => sendResponse({ filled: 0, error: (e && e.message) || String(e) }));
         return true; // async
       }
       case 'vision-assist': {
         userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
-          askVisionAssist().then((r) => sendResponse(r || {}));
-        });
+          ensureUserWatching();
+          return askVisionAssist();
+        }).then((r) => sendResponse(r || {}))
+          .catch((e) => sendResponse({ ok: false, error: (e && e.message) || String(e) }));
         return true; // async
       }
       case 'toggle-widget': {
         userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
+          ensureUserWatching();
           if (widget) widget.toggle();
           else if (hasCandidates()) scan();
           sendResponse({ ok: true });
-        });
+        }).catch((e) => sendResponse({ ok: false, error: (e && e.message) || String(e) }));
         return true;
       }
       case 'learn': {
         userAskedHere = true;
         (initReady || Promise.resolve()).then(() => {
-          learnAll().then((n) => sendResponse({ learned: n }));
-        });
+          ensureUserWatching();
+          return learnAll();
+        }).then((n) => sendResponse({ learned: n }))
+          .catch((e) => {
+            jafLog('error', `learn message failed: ${(e && e.message) || e}`);
+            sendResponse({ learned: 0, error: (e && e.message) || String(e) });
+          });
         return true; // async
       }
       /* Is this page a sign-in wall? (popup asks before offering Log in) */
@@ -3142,9 +3388,9 @@
   globalThis.JafActions = {
     scan: () => { scan(); return counts(); },
     counts: () => counts(),
-    fillAll: (silent) => (initReady || Promise.resolve()).then(() => fillAll(silent)),
+    fillAll: (silent) => (initReady || Promise.resolve()).then(() => { userAskedHere = true; ensureUserWatching(); return fillAll(silent); }),
     answerQuestions: () => (initReady || Promise.resolve()).then(() => answerQuestions()),
-    learnAll: () => (initReady || Promise.resolve()).then(() => learnAll()),
+    learnAll: () => (initReady || Promise.resolve()).then(() => { userAskedHere = true; ensureUserWatching(); return learnAll(); }),
     learnPrefilled: () => (initReady || Promise.resolve()).then(() => learnPrefilled()),
     askVisionAssist: () => (initReady || Promise.resolve()).then(() => askVisionAssist()),
     reloadData: () => reloadData(),

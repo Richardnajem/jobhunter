@@ -243,7 +243,17 @@
   function isSensitiveLabel(label) {
     const n = normalizeText(label);
     if (!n) return false;
-    return SENSITIVE_TOKENS.some((t) => n.includes(t));
+    /*
+     * Whole words only. A substring match flagged real questions as sensitive:
+     * "Were you familiar with Capital.com before seeing this role?" matched
+     * "ein" inside "seeing", so the field was skipped and the answer the user
+     * typed was never learned. A trailing plural "s" or digit is tolerated
+     * ("passwords", "cvv2") so those are still refused.
+     */
+    return SENSITIVE_TOKENS.some((t) => {
+      const pattern = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
+      return new RegExp(`(?:^| )${pattern}(?:s|\\d+)?(?: |$)`).test(n);
+    });
   }
 
   function isQuestionLabel(label) {

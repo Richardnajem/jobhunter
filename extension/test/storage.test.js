@@ -306,3 +306,45 @@ test('autofill.enabled defaults to true and persists', async () => {
   const again = await St().getSettings();
   assert.equal(again.autofill.enabled, false);
 });
+test('memory: a batch save writes once and merges every answer', async () => {
+  const lib = St();
+  let writes = 0;
+  const originalSet = globalThis.chrome.storage.local.set;
+  globalThis.chrome.storage.local.set = (obj) => {
+    if (obj && obj.memory) writes++;
+    return originalSet(obj);
+  };
+  try {
+    await lib.saveMemoryEntries([
+      { labelKey: 'notice period', label: 'Notice period', value: '1 month' },
+      { labelKey: 'current salary', label: 'Current salary', value: '10000' },
+      { labelKey: 'notice period', label: 'Notice period', value: '2 months' },
+    ]);
+  } finally {
+    globalThis.chrome.storage.local.set = originalSet;
+  }
+  assert.equal(writes, 1, 'one storage write for the whole batch');
+  const mem = await lib.getMemory();
+  assert.equal(mem.length, 2);
+  const notice = mem.find((m) => m.labelKey === 'notice period');
+  assert.equal(notice.value, '2 months');
+  assert.equal(notice.count, 2);
+  assert.deepEqual(notice.previousValues, ['1 month']);
+});
+
+test('memory: a failed write rejects instead of saying the answers were saved', async () => {
+  const lib = St();
+  const originalSet = globalThis.chrome.storage.local.set;
+  const warn = console.warn;
+  console.warn = () => {};
+  globalThis.chrome.storage.local.set = () => Promise.reject(new Error('QUOTA_BYTES quota exceeded'));
+  try {
+    await assert.rejects(
+      () => lib.saveMemoryEntries([{ labelKey: 'notice period', label: 'Notice period', value: '1 month' }]),
+      /storage write/i
+    );
+  } finally {
+    globalThis.chrome.storage.local.set = originalSet;
+    console.warn = warn;
+  }
+});

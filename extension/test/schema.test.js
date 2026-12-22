@@ -106,6 +106,18 @@ test('sensitive labels are flagged', () => {
   assert.equal(S.isSensitiveLabel('First name'), false);
 });
 
+test('sensitive labels match whole words only, so real questions are not skipped', () => {
+  // "ein" inside "seeing" used to flag the whole question as sensitive.
+  assert.equal(S.isSensitiveLabel('Were you familiar with Capital.com as an employer before seeing this role?'), false);
+  assert.equal(S.isSensitiveLabel('What is your notice period?'), false);
+  assert.equal(S.isSensitiveLabel('Why are you interested in this position?'), false);
+  assert.equal(S.isSensitiveLabel('Please enter your SSN'), true);
+  assert.equal(S.isSensitiveLabel('EIN number'), true);
+  assert.equal(S.isSensitiveLabel('CVV2'), true);
+  assert.equal(S.isSensitiveLabel('Your passwords'), true);
+  assert.equal(S.isSensitiveLabel('Do you have a PIN code?'), true);
+});
+
 test('resume and consent are special kinds', () => {
   assert.equal(classify('Upload your resume').kind, 'resume');
   assert.equal(classify('I agree to the terms and conditions').kind, 'consent');

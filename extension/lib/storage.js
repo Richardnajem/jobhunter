@@ -606,13 +606,14 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     return S.junkLabelReason(label) !== '';
   }
 
-  async function saveMemoryEntry(entry) {
-    const list = await getMemory();
+  /* Merge one answer into the memory list in place. Returns false when the
+   * entry is refused (no key, empty or junk value, junk question). */
+  function applyMemoryEntry(list, entry) {
     const key = memoryKey(entry);
     const val = String(entry.value || '').trim();
-    if (!key || !val) return list;
-    if (answerIsJunk(val)) return list;
-    if (labelIsJunk(entry)) return list;
+    if (!key || !val) return false;
+    if (answerIsJunk(val)) return false;
+    if (labelIsJunk(entry)) return false;
     const existing = list.find((e) => memoryKey(e) === key);
     if (existing) {
       const old = String(existing.value || '').trim();
@@ -649,10 +650,31 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
         lastUsed: Date.now(),
       });
     }
+    return true;
+  }
+
+  /*
+   * Save several answers with ONE read and ONE write of the memory list.
+   * "Learn my answers" used to call saveMemoryEntry once per field; each call
+   * rewrote the whole list and fired a storage change, so a long form took
+   * seconds and a failed write said "Learned N" while nothing was stored.
+   */
+  async function saveMemoryEntries(entries) {
+    const list = await getMemory();
+    let changed = false;
+    for (const entry of entries || []) {
+      if (entry && applyMemoryEntry(list, entry)) changed = true;
+    }
+    if (!changed) return list;
     list.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
     while (list.length > MEMORY_CAP) list.pop();
-    await set({ memory: list });
+    const ok = await set({ memory: list });
+    if (!ok) throw new Error('Could not save the answers — the browser refused the storage write');
     return list;
+  }
+
+  async function saveMemoryEntry(entry) {
+    return saveMemoryEntries([entry]);
   }
 
   /*
@@ -1341,6 +1363,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
     clearTracker,
     getMemory,
     saveMemoryEntry,
+    saveMemoryEntries,
     pruneMemoryDuplicates,
     pruneJunkAnswers,
     updateMemoryEntry,
@@ -1391,7 +1414,7 @@ Skills: Operations Management, Lean Six Sigma (DMAIC), Project Lifecycle, Budget
    */
   const SERIALIZED_WRITERS = [
     'setSettings', 'setProfile', 'importAll',
-    'saveMemoryEntry', 'pruneMemoryDuplicates', 'pruneJunkAnswers', 'updateMemoryEntry', 'deleteMemoryEntry', 'clearMemory',
+    'saveMemoryEntry', 'saveMemoryEntries', 'pruneMemoryDuplicates', 'pruneJunkAnswers', 'updateMemoryEntry', 'deleteMemoryEntry', 'clearMemory',
     'addTrackerEntry', 'updateTrackerEntry', 'deleteTrackerEntry', 'clearTracker',
     'appendJafLog', 'clearJafLogs',
     'recordError', 'resolveErrors', 'clearErrors',

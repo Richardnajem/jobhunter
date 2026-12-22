@@ -635,3 +635,21 @@ test('notice period in days is converted from the CV value', () => {
   assert.equal(D.resolveProfileValueForLabel('noticePeriod', prof, 'Notice period'), '1 month');
   assert.equal(D.convertDuration('Immediately', 'days'), 'Immediately');
 });
+
+test('more dropdown widgets are recognised as pickers', () => {
+  const el = (cls) => ({ tagName: 'DIV', className: cls, type: '', readOnly: false, getAttribute: () => null });
+  for (const cls of ['chosen-single', 'chosen-choices', 'vs__dropdown-toggle', 'ng-select-container', 'select2-selection', 'dropdown-trigger']) {
+    assert.equal(D.isPicker(el(cls)), true, cls);
+  }
+});
+
+test('a multi-select dropdown is filled with every matching answer', () => {
+  const options = ['Excel', 'Word', 'PowerPoint'].map((t) => ({ textContent: t, text: t, value: t.toLowerCase(), selected: false }));
+  const el = {
+    tagName: 'SELECT', multiple: true, options, type: 'select-multiple',
+    focus() {}, blur() {}, dispatchEvent() {},
+    get selectedIndex() { return options.findIndex((o) => o.selected); },
+  };
+  assert.equal(D.fillElement(el, 'Excel, PowerPoint'), true);
+  assert.deepEqual(options.filter((o) => o.selected).map((o) => o.textContent), ['Excel', 'PowerPoint']);
+});

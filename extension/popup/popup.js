@@ -255,6 +255,24 @@ function wireToggles(settings) {
   });
 }
 
+/* Ask the page for something and never wait forever: a content-script error
+ * or a reloaded frame can leave the message channel open, which used to keep
+ * the popup stuck on "Learning answers…" with every button disabled. */
+function sendWithTimeout(message, ms) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error('The page did not answer in time — refresh the tab and try again'));
+    }, ms);
+    Promise.resolve(extApi.tabs.sendMessage(tabId, message)).then(
+      (res) => { if (done) return; done = true; clearTimeout(timer); resolve(res); },
+      (err) => { if (done) return; done = true; clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
 function busy(on, label) {
   document.getElementById('btn-fill').disabled = on;
   document.getElementById('btn-learn').disabled = on;
@@ -310,10 +328,12 @@ function wireStaticUI() {
 
   document.getElementById('btn-fill').addEventListener('click', async () => {
     busy(true, 'Filling form & attaching resume…');
-    await ensureContent();
     try {
-      const r = await extApi.tabs.sendMessage(tabId, { type: 'fill' });
-      if (r && r.filled) {
+      await ensureContent();
+      const r = await sendWithTimeout({ type: 'fill' }, 45000);
+      if (r && r.error) {
+        document.getElementById('page-status').textContent = `Fill failed: ${r.error}`;
+      } else if (r && r.filled) {
         document.getElementById('page-status').textContent = `Filled ${r.filled} field${r.filled > 1 ? 's' : ''} (including resume)`;
       } else if (r && r.profileCount === 0) {
         document.getElementById('page-status').textContent = 'Profile is empty — open Settings to add CV details';
@@ -323,53 +343,67 @@ function wireStaticUI() {
       const counts = await extApi.tabs.sendMessage(tabId, { type: 'scan' });
       render(counts, await StorageLib.getSettings());
     } catch (e) {
-      document.getElementById('page-status').textContent = 'Please refresh the page once to connect.';
+      document.getElementById('page-status').textContent = (e && e.message) || 'Please refresh the page once to connect.';
       document.getElementById('btn-reload-tab').hidden = false;
+    } finally {
+      busy(false);
     }
-    busy(false);
   });
 
   document.getElementById('btn-learn').addEventListener('click', async () => {
     busy(true, 'Learning answers…');
-    await ensureContent();
     try {
-      const r = await extApi.tabs.sendMessage(tabId, { type: 'learn' });
-      document.getElementById('page-status').textContent =
-        r && r.learned
-          ? `Learned ${r.learned} answer${r.learned > 1 ? 's' : ''}`
-          : 'Nothing to learn — type answers into the form first';
+      await ensureContent();
+      const r = await sendWithTimeout({ type: 'learn' }, 20000);
+      if (r && r.error) {
+        document.getElementById('page-status').textContent = `Not saved: ${r.error}`;
+      } else {
+        document.getElementById('page-status').textContent =
+          r && r.learned
+            ? `Learned ${r.learned} answer${r.learned > 1 ? 's' : ''}`
+            : 'Nothing to learn — type answers into the form first';
+      }
+      const counts = await extApi.tabs.sendMessage(tabId, { type: 'scan' });
+      render(counts, await StorageLib.getSettings());
     } catch (e) {
-      document.getElementById('page-status').textContent = 'Could not reach this page — refresh tab.';
+      document.getElementById('page-status').textContent = (e && e.message) || 'Could not reach this page — refresh tab.';
+    } finally {
+      busy(false);
     }
-    busy(false);
   });
 
   document.getElementById('btn-ai').addEventListener('click', async () => {
     busy(true, 'Asking local AI…');
-    await ensureContent();
     try {
-      const r = await extApi.tabs.sendMessage(tabId, { type: 'ai-answer' });
-      document.getElementById('page-status').textContent =
-        r && r.filled ? `AI answered ${r.filled} question${r.filled > 1 ? 's' : ''}` : 'AI found nothing to answer';
+      await ensureContent();
+      const r = await sendWithTimeout({ type: 'ai-answer' }, 60000);
+      if (r && r.error) {
+        document.getElementById('page-status').textContent = `AI failed: ${r.error}`;
+      } else {
+        document.getElementById('page-status').textContent =
+          r && r.filled ? `AI answered ${r.filled} question${r.filled > 1 ? 's' : ''}` : 'AI found nothing to answer';
+      }
       render(await extApi.tabs.sendMessage(tabId, { type: 'scan' }), await StorageLib.getSettings());
     } catch (e) {
-      document.getElementById('page-status').textContent = 'Could not reach this page — refresh tab.';
+      document.getElementById('page-status').textContent = (e && e.message) || 'Could not reach this page — refresh tab.';
+    } finally {
+      busy(false);
     }
-    busy(false);
   });
 
   document.getElementById('btn-vision').addEventListener('click', async () => {
     busy(true, 'Capturing screenshot & analyzing with Vision AI…');
-    await ensureContent();
     try {
-      const r = await extApi.tabs.sendMessage(tabId, { type: 'vision-assist' });
+      await ensureContent();
+      const r = await sendWithTimeout({ type: 'vision-assist' }, 60000);
       document.getElementById('page-status').textContent =
         r && r.ok ? 'Vision AI assistance ready on page.' : 'Vision AI completed analysis.';
       render(await extApi.tabs.sendMessage(tabId, { type: 'scan' }), await StorageLib.getSettings());
     } catch (e) {
-      document.getElementById('page-status').textContent = 'Could not reach this page — refresh tab.';
+      document.getElementById('page-status').textContent = (e && e.message) || 'Could not reach this page — refresh tab.';
+    } finally {
+      busy(false);
     }
-    busy(false);
   });
 }
 

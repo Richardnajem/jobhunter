@@ -68,7 +68,7 @@ const FIXTURES = [
     /* 3 soft-skill radio questions have no CV mapping → unknown; the 4th
      * ("currently based in…") matches location. current salary is its own
      * profile key — it must NOT merge into expected salary. */
-    expectCounts: { profile: 6, memory: 0, question: 0, unknown: 1, total: 7 },
+    expectCounts: { profile: 5, memory: 0, question: 1, unknown: 1, total: 7 },
   },
   {
     name: 'Workday Career',
@@ -120,7 +120,7 @@ const FIXTURES = [
      * responsibilities…": a date range and free prose need the row's context,
      * which a single bare input cannot give, so they are left to the AI rather
      * than invented. resume upload sits in its own bucket. */
-    expectCounts: { profile: 10, memory: 0, question: 0, unknown: 3, total: 13 },
+    expectCounts: { profile: 9, memory: 0, question: 1, unknown: 3, total: 13 },
   },
   {
     name: 'Lever Postings',

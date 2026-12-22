@@ -75,7 +75,7 @@
     <p id="ai-status" class="ai-status" hidden></p>
     <p id="disabled-status" class="disabled-status" hidden></p>
     <button id="btn-block-site" hidden>🚫 Don’t run on this site</button>
-    <button id="btn-reload-tab" hidden style="margin: 8px 0; background: #374151; color: #fff;">↻ Refresh tab to connect</button>
+    <button id="btn-reload-tab" class="secondary" hidden>↻ Refresh tab to connect</button>
   </section>
 
   <section id="view-apply" class="view-panel">
@@ -90,7 +90,7 @@
     <p id="ap-hint" class="sub"></p>
 
     <button id="btn-start-auto" class="primary auto-start" type="button">⚡ Start auto-applying</button>
-    <p class="auto-hint">Reads every open tab, saves the job pages it finds, matches any open results page against your CV, opens those matches (and the saved job pages you don't have open), then applies on each one — one at a time, stopping before Submit unless the mode above says otherwise. Easy Apply is completed on the posting; a normal Apply is followed into the employer tab.</p>
+    <details class="info-tip"><summary aria-label="How auto-apply works">i</summary><p>Reads every open tab, saves the job pages it finds, matches any open results page against your CV, opens those matches (and saved job pages you don't have open), then applies on each one — one at a time, stopping before Submit unless the mode above says otherwise. Easy Apply is completed on the posting; a normal Apply is followed into the employer tab.</p></details>
 
     <section id="search-block" class="search-block" hidden>
       <div class="run-group">Job search on this page</div>
@@ -106,7 +106,7 @@
     <section id="jobs-block" class="search-block">
       <div class="run-group">Registered jobs <span id="jobs-count" class="pill">0</span></div>
       <p id="jobs-status" class="sub"></p>
-      <p class="auto-hint">Every posting a results page was read for is saved here with its score and the reason — matched or not. Mark the ones you want with “Apply to this”, rule the rest out, then apply to your picks. Your choices survive a re-scan.</p>
+      <details class="info-tip"><summary aria-label="About registered jobs">i</summary><p>Every posting a results page was read for is saved here with its score and the reason — matched or not. Mark the ones you want with “Apply to this”, rule the rest out, then apply to your picks. Your choices survive a re-scan.</p></details>
       <label class="check-line"><input type="checkbox" id="jobs-submit" checked> Submit the applications I picked</label>
       <div class="btn-row">
         <button id="btn-jobs-register" type="button">🔎 Register this page's jobs</button>
@@ -129,7 +129,7 @@
 
     <section class="adv-block">
       <div class="run-group">Advanced — apply on the tabs I pick <span id="adv-count" class="pill"></span></div>
-      <p class="auto-hint">Reads the tabs you actually have open, then drives the ones you tick — including pages JobHunter has no board adapter for (an employer's own careers page, a one-off ATS). The local model answers questions, and the vision model can read the screen when the page defeats the field detector. The submit gate is unchanged: mode <b>Full</b> is the only mode that clicks Submit.</p>
+      <details class="info-tip"><summary aria-label="How advanced apply works">i</summary><p>Reads the tabs you actually have open, then drives the ones you tick — including pages JobHunter has no board adapter for (an employer's own careers page, a one-off ATS). The local model answers questions, and the vision model can read the screen when the page defeats the field detector. The submit gate is unchanged: mode <b>Full</b> is the only mode that clicks Submit.</p></details>
 
     <div class="btn-row">
       <button id="btn-adv-scan" class="primary" type="button">🔎 Read my tabs</button>
